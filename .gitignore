@@ -1,0 +1,13 @@
+# 빌드 산출물 및 임시 파일
+build/
+*.bin
+*.elf
+*.hex
+
+# OS 및 에디터 임시 파일
+.DS_Store
+Thumbs.db
+.vscode/
+
+# 추후 Wi-Fi 비밀번호 분리 시 GitHub 업로드 방지
+secrets.h
