@@ -37,6 +37,7 @@
 #define MDNS_HOSTNAME       "clock" // 브라우저 접속 주소: http://clock.local
 #define WEB_SERVER_PORT     80
 #define ALARM_MAX_RING_MS   15000  // 알람 최대 울림 시간 (15초 후 자동 정지)
+#define TIMER_MAX_RING_MS   15000  // 타이머 종료 부저 최대 울림 시간 (15초 후 자동 정지)
 #define ALARM_CYCLE_GAP_MS  700    // 알람 "삐-삐-" 패턴 사이 휴지 시간 (ms)
 #define EEPROM_SIZE         16
 #define EEPROM_MAGIC        0xA5

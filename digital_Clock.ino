@@ -56,6 +56,37 @@ unsigned long alarmStartMs = 0;
 int lastAlarmMinuteKey = -1;
 bool webServerStarted = false;
 
+// 타이머 상태 관리
+enum TimerState {
+  TIMER_IDLE = 0,
+  TIMER_READY = 1,
+  TIMER_RUNNING = 2,
+  TIMER_PAUSED = 3,
+  TIMER_RINGING = 4
+};
+
+TimerState timerState = TIMER_IDLE;
+unsigned long timerRemainingMs = 0;
+unsigned long timerEndMs = 0;
+unsigned long timerRingStartMs = 0;
+
+// 스톱워치 상태 관리
+enum StopwatchState {
+  SW_IDLE = 0,
+  SW_READY = 1,
+  SW_RUNNING = 2,
+  SW_PAUSED = 3
+};
+
+StopwatchState swState = SW_IDLE;
+unsigned long swElapsedMs = 0;
+unsigned long swStartMs = 0;
+
+// 전방 선언
+void updateDisplay();
+void resetStopwatch();
+void resetTimer();
+
 // 온습도 상태 변수
 float currentTemp = NAN;
 float currentHumi = NAN;
@@ -116,7 +147,7 @@ void updateBuzzer() {
 }
 
 void checkHourlyChime(const struct tm& ti) {
-  if (!BUZZER_ENABLED || !alarmConfig.hourlyChime || alarmRinging) return;
+  if (!BUZZER_ENABLED || !alarmConfig.hourlyChime || alarmRinging || timerState == TIMER_RINGING) return;
 
   // 매시 정각(00분 00~02초)에 한 번만 짧게 2회 알림음
   if (ti.tm_min == 0 && ti.tm_sec <= 2 && ti.tm_hour != lastChimeHour) {
@@ -206,13 +237,235 @@ void updateAlarm() {
   }
 }
 
+// ------------------------------------------------------------
+// 타이머 제어 (웹 / FLASH 버튼 / 15초 부저 알림)
+// ------------------------------------------------------------
+unsigned long getTimerRemainingSec() {
+  unsigned long ms = timerRemainingMs;
+  if (timerState == TIMER_RUNNING) {
+    long diff = (long)(timerEndMs - millis());
+    ms = (diff > 0) ? (unsigned long)diff : 0;
+  }
+  return (ms > 0) ? (ms + 999UL) / 1000UL : 0;
+}
+
+const char* getTimerStateStr() {
+  switch (timerState) {
+    case TIMER_READY:   return "ready";
+    case TIMER_RUNNING: return "running";
+    case TIMER_PAUSED:  return "paused";
+    case TIMER_RINGING: return "ringing";
+    default:            return "idle";
+  }
+}
+
+void setTimerReady(unsigned long totalSec) {
+  if (totalSec == 0) return;
+  if (swState != SW_IDLE) resetStopwatch();
+  if (timerState == TIMER_RINGING) {
+    buzzerRemainingBeeps = 0;
+    buzzerIsOn = false;
+    digitalWrite(BUZZER_PIN, LOW);
+  }
+  timerRemainingMs = totalSec * 1000UL;
+  timerState = TIMER_READY;
+  Serial.printf("[TIMER] 시간 설정 완료 (FLASH 대기): %lu초\n", totalSec);
+  updateDisplay();
+}
+
+void startTimerWithDuration(unsigned long totalSec) {
+  if (totalSec == 0) return;
+  if (swState != SW_IDLE) resetStopwatch();
+  if (timerState == TIMER_RINGING) {
+    buzzerRemainingBeeps = 0;
+    buzzerIsOn = false;
+    digitalWrite(BUZZER_PIN, LOW);
+  }
+  timerRemainingMs = totalSec * 1000UL;
+  timerEndMs = millis() + timerRemainingMs;
+  timerState = TIMER_RUNNING;
+  Serial.printf("[TIMER] 시작: %lu초\n", totalSec);
+  updateDisplay();
+}
+
+void resumeTimer() {
+  if ((timerState != TIMER_PAUSED && timerState != TIMER_READY) || timerRemainingMs == 0) return;
+  bool wasReady = (timerState == TIMER_READY);
+  timerEndMs = millis() + timerRemainingMs;
+  timerState = TIMER_RUNNING;
+  Serial.printf("[TIMER] %s (남은 시간: %lu초)\n", wasReady ? "시작" : "재개", getTimerRemainingSec());
+  updateDisplay();
+}
+
+void pauseTimer() {
+  if (timerState == TIMER_RUNNING) {
+    long diff = (long)(timerEndMs - millis());
+    timerRemainingMs = (diff > 0) ? (unsigned long)diff : 0;
+    timerState = TIMER_PAUSED;
+    Serial.printf("[TIMER] 일시정지 (남은 시간: %lu초)\n", getTimerRemainingSec());
+    updateDisplay();
+  } else if (timerState == TIMER_RINGING) {
+    timerState = TIMER_IDLE;
+    timerRemainingMs = 0;
+    buzzerRemainingBeeps = 0;
+    buzzerIsOn = false;
+    digitalWrite(BUZZER_PIN, LOW);
+    Serial.println(F("[TIMER] 타이머 알람 정지 및 초기화"));
+    updateDisplay();
+  }
+}
+
+void resetTimer() {
+  if (timerState == TIMER_RINGING) {
+    buzzerRemainingBeeps = 0;
+    buzzerIsOn = false;
+    digitalWrite(BUZZER_PIN, LOW);
+  }
+  timerState = TIMER_IDLE;
+  timerRemainingMs = 0;
+  Serial.println(F("[TIMER] 초기화 -> 시계 화면 복귀"));
+  updateDisplay();
+}
+
+void startTimerRinging() {
+  timerState = TIMER_RINGING;
+  timerRemainingMs = 0;
+  timerRingStartMs = millis();
+  Serial.println(F("[TIMER] 시간 종료! 15초 부저 알람 시작"));
+  triggerBuzzer(2);
+  updateDisplay();
+}
+
+void updateTimer() {
+  unsigned long nowMs = millis();
+
+  if (timerState == TIMER_RUNNING) {
+    long diff = (long)(timerEndMs - nowMs);
+    if (diff <= 0) {
+      startTimerRinging();
+    } else {
+      timerRemainingMs = (unsigned long)diff;
+    }
+  } else if (timerState == TIMER_RINGING) {
+    if (nowMs - timerRingStartMs >= TIMER_MAX_RING_MS) {
+      Serial.println(F("[TIMER] 최대 울림 시간(15초) 경과로 자동 정지합니다."));
+      resetTimer();
+      return;
+    }
+    if (!buzzerIsOn && buzzerRemainingBeeps == 0) {
+      if (nowMs - buzzerLastToggleMs >= ALARM_CYCLE_GAP_MS) {
+        triggerBuzzer(2);
+      }
+    }
+  }
+}
+
+// ------------------------------------------------------------
+// 스톱워치 제어 (웹 / FLASH 버튼 / ms 단위 표시)
+// ------------------------------------------------------------
+unsigned long getStopwatchElapsedMs() {
+  if (swState == SW_RUNNING) {
+    return swElapsedMs + (millis() - swStartMs);
+  }
+  return swElapsedMs;
+}
+
+const char* getStopwatchStateStr() {
+  switch (swState) {
+    case SW_READY:   return "ready";
+    case SW_RUNNING: return "running";
+    case SW_PAUSED:  return "paused";
+    default:         return "idle";
+  }
+}
+
+void setStopwatchReady() {
+  if (timerState != TIMER_IDLE) resetTimer();
+  swElapsedMs = 0;
+  swState = SW_READY;
+  Serial.println(F("[SW] 시작 대기 상태 (FLASH 버튼 또는 웹에서 시작)"));
+  updateDisplay();
+}
+
+void toggleStopwatch() {
+  if (timerState != TIMER_IDLE) resetTimer();
+  if (swState == SW_IDLE || swState == SW_READY) {
+    swElapsedMs = 0;
+    swStartMs = millis();
+    swState = SW_RUNNING;
+    Serial.println(F("[SW] 스톱워치 시작"));
+    updateDisplay();
+  } else if (swState == SW_RUNNING) {
+    swElapsedMs += (millis() - swStartMs);
+    swState = SW_PAUSED;
+    Serial.printf("[SW] 스톱워치 정지 (%lu ms)\n", swElapsedMs);
+    updateDisplay();
+  } else if (swState == SW_PAUSED) {
+    swStartMs = millis();
+    swState = SW_RUNNING;
+    Serial.printf("[SW] 스톱워치 재개 (%lu ms)\n", swElapsedMs);
+    updateDisplay();
+  }
+}
+
+void resetStopwatch() {
+  swState = SW_IDLE;
+  swElapsedMs = 0;
+  Serial.println(F("[SW] 스톱워치 초기화 -> 시계 화면 복귀"));
+  updateDisplay();
+}
+
 void checkFlashButton() {
-  static unsigned long lastPressMs = 0;
-  if (digitalRead(FLASH_BUTTON_PIN) == LOW && millis() - lastPressMs > 300) {
-    lastPressMs = millis();
-    if (alarmRinging) {
-      Serial.println(F("[BUTTON] FLASH 버튼으로 알람을 껐습니다."));
-      stopAlarm();
+  static bool btnPressed = false;
+  static unsigned long btnPressStartMs = 0;
+  static bool longPressHandled = false;
+
+  bool isLow = (digitalRead(FLASH_BUTTON_PIN) == LOW);
+  unsigned long nowMs = millis();
+
+  if (isLow) {
+    if (!btnPressed) {
+      btnPressed = true;
+      btnPressStartMs = nowMs;
+      longPressHandled = false;
+    } else if (!longPressHandled && (nowMs - btnPressStartMs >= 2000)) {
+      // 2초 이상 길게 누름: Wi-Fi 연결을 유지한 채 스톱워치 또는 타이머 초기화
+      longPressHandled = true;
+      if (swState != SW_IDLE) {
+        Serial.println(F("[BUTTON] FLASH 길게 누름 -> 스톱워치 초기화 (Wi-Fi 유지)"));
+        resetStopwatch();
+        triggerBuzzer(1);
+      } else if (timerState != TIMER_IDLE) {
+        Serial.println(F("[BUTTON] FLASH 길게 누름 -> 타이머 초기화 (Wi-Fi 유지)"));
+        resetTimer();
+        triggerBuzzer(1);
+      }
+    }
+  } else if (btnPressed) {
+    unsigned long heldMs = nowMs - btnPressStartMs;
+    btnPressed = false;
+
+    // 50ms 이상 짧게 눌렀다 뗀 경우
+    if (!longPressHandled && heldMs >= 50) {
+      if (alarmRinging) {
+        Serial.println(F("[BUTTON] FLASH 버튼으로 알람을 껐습니다."));
+        stopAlarm();
+      } else if (timerState == TIMER_RINGING) {
+        Serial.println(F("[BUTTON] FLASH 버튼으로 타이머 알람을 껐습니다."));
+        resetTimer();
+      } else if (swState != SW_IDLE) {
+        Serial.println(F("[BUTTON] FLASH 버튼으로 스톱워치 시작/정지"));
+        toggleStopwatch();
+      } else if (timerState == TIMER_READY) {
+        Serial.println(F("[BUTTON] FLASH 버튼으로 타이머를 시작했습니다."));
+        resumeTimer();
+      } else if (timerState == TIMER_RUNNING) {
+        Serial.println(F("[BUTTON] FLASH 버튼으로 타이머를 정지했습니다."));
+        pauseTimer();
+      } else if (timerState == TIMER_PAUSED) {
+        Serial.println(F("[BUTTON] FLASH 버튼으로 타이머를 재개했습니다."));
+        resumeTimer();
+      }
     }
   }
 }
@@ -257,19 +510,27 @@ void handleApiStatus() {
   }
 
   String ipStr = (WiFi.status() == WL_CONNECTED) ? WiFi.localIP().toString() : "";
-  char json[320];
+  unsigned long timerRemSec = getTimerRemainingSec();
+  unsigned long swMs = getStopwatchElapsedMs();
+  char json[512];
   snprintf(json, sizeof(json),
            "{\"time\":\"%s\",\"date\":\"%s\",\"ntpSynced\":%s,"
            "\"temp\":%s,\"humi\":%s,"
            "\"alarmEnabled\":%s,\"alarmHour\":%u,\"alarmMinute\":%u,"
-           "\"alarmRinging\":%s,\"hourlyChime\":%s,\"ip\":\"%s\"}",
+           "\"alarmRinging\":%s,\"hourlyChime\":%s,\"ip\":\"%s\","
+           "\"timerState\":\"%s\",\"timerRemainingSec\":%lu,"
+           "\"swState\":\"%s\",\"swElapsedMs\":%lu}",
            timeBuf, dateBuf, ntpSynced ? "true" : "false",
            tempBuf, humiBuf,
            alarmConfig.enabled ? "true" : "false",
            alarmConfig.hour, alarmConfig.minute,
            alarmRinging ? "true" : "false",
            alarmConfig.hourlyChime ? "true" : "false",
-           ipStr.c_str());
+           ipStr.c_str(),
+           getTimerStateStr(),
+           timerRemSec,
+           getStopwatchStateStr(),
+           swMs);
 
   server.send(200, "application/json", json);
 }
@@ -325,6 +586,87 @@ void handleApiBuzzerTest() {
   server.send(200, "application/json", "{\"ok\":true}");
 }
 
+void handleApiTimerSet() {
+  sendCorsHeaders();
+  if (server.hasArg("hours") || server.hasArg("minutes") || server.hasArg("seconds")) {
+    long h = server.hasArg("hours") ? server.arg("hours").toInt() : 0;
+    long m = server.hasArg("minutes") ? server.arg("minutes").toInt() : 0;
+    long s = server.hasArg("seconds") ? server.arg("seconds").toInt() : 0;
+    if (h < 0) h = 0;
+    if (h > 99) h = 99;
+    if (m < 0) m = 0;
+    if (m > 59) m = 59;
+    if (s < 0) s = 0;
+    if (s > 59) s = 59;
+    unsigned long totalSec = (unsigned long)h * 3600UL + (unsigned long)m * 60UL + (unsigned long)s;
+    if (totalSec == 0) {
+      server.send(400, "application/json", "{\"ok\":false,\"error\":\"duration must be > 0\"}");
+      return;
+    }
+    setTimerReady(totalSec);
+    server.send(200, "application/json", "{\"ok\":true}");
+    return;
+  }
+  server.send(400, "application/json", "{\"ok\":false,\"error\":\"no timer duration\"}");
+}
+
+void handleApiTimerStart() {
+  sendCorsHeaders();
+  if (server.hasArg("hours") || server.hasArg("minutes") || server.hasArg("seconds")) {
+    long h = server.hasArg("hours") ? server.arg("hours").toInt() : 0;
+    long m = server.hasArg("minutes") ? server.arg("minutes").toInt() : 0;
+    long s = server.hasArg("seconds") ? server.arg("seconds").toInt() : 0;
+    if (h < 0) h = 0;
+    if (h > 99) h = 99;
+    if (m < 0) m = 0;
+    if (m > 59) m = 59;
+    if (s < 0) s = 0;
+    if (s > 59) s = 59;
+    unsigned long totalSec = (unsigned long)h * 3600UL + (unsigned long)m * 60UL + (unsigned long)s;
+    if (totalSec == 0) {
+      server.send(400, "application/json", "{\"ok\":false,\"error\":\"duration must be > 0\"}");
+      return;
+    }
+    startTimerWithDuration(totalSec);
+  } else if ((timerState == TIMER_PAUSED || timerState == TIMER_READY) && timerRemainingMs > 0) {
+    resumeTimer();
+  } else {
+    server.send(400, "application/json", "{\"ok\":false,\"error\":\"no timer duration\"}");
+    return;
+  }
+  server.send(200, "application/json", "{\"ok\":true}");
+}
+
+void handleApiTimerPause() {
+  sendCorsHeaders();
+  pauseTimer();
+  server.send(200, "application/json", "{\"ok\":true}");
+}
+
+void handleApiTimerReset() {
+  sendCorsHeaders();
+  resetTimer();
+  server.send(200, "application/json", "{\"ok\":true}");
+}
+
+void handleApiStopwatchReady() {
+  sendCorsHeaders();
+  setStopwatchReady();
+  server.send(200, "application/json", "{\"ok\":true}");
+}
+
+void handleApiStopwatchToggle() {
+  sendCorsHeaders();
+  toggleStopwatch();
+  server.send(200, "application/json", "{\"ok\":true}");
+}
+
+void handleApiStopwatchReset() {
+  sendCorsHeaders();
+  resetStopwatch();
+  server.send(200, "application/json", "{\"ok\":true}");
+}
+
 void initWebServer() {
   if (WiFi.status() != WL_CONNECTED) return;
 
@@ -341,6 +683,20 @@ void initWebServer() {
   server.on("/api/alarm/stop", HTTP_OPTIONS, handleOptions);
   server.on("/api/buzzer/test", HTTP_POST, handleApiBuzzerTest);
   server.on("/api/buzzer/test", HTTP_OPTIONS, handleOptions);
+  server.on("/api/timer/set", HTTP_POST, handleApiTimerSet);
+  server.on("/api/timer/set", HTTP_OPTIONS, handleOptions);
+  server.on("/api/timer/start", HTTP_POST, handleApiTimerStart);
+  server.on("/api/timer/start", HTTP_OPTIONS, handleOptions);
+  server.on("/api/timer/pause", HTTP_POST, handleApiTimerPause);
+  server.on("/api/timer/pause", HTTP_OPTIONS, handleOptions);
+  server.on("/api/timer/reset", HTTP_POST, handleApiTimerReset);
+  server.on("/api/timer/reset", HTTP_OPTIONS, handleOptions);
+  server.on("/api/stopwatch/ready", HTTP_POST, handleApiStopwatchReady);
+  server.on("/api/stopwatch/ready", HTTP_OPTIONS, handleOptions);
+  server.on("/api/stopwatch/toggle", HTTP_POST, handleApiStopwatchToggle);
+  server.on("/api/stopwatch/toggle", HTTP_OPTIONS, handleOptions);
+  server.on("/api/stopwatch/reset", HTTP_POST, handleApiStopwatchReset);
+  server.on("/api/stopwatch/reset", HTTP_OPTIONS, handleOptions);
 
   server.begin();
   webServerStarted = true;
@@ -544,7 +900,7 @@ void updateDisplay() {
   char line0[17];
   char line1[17];
 
-  // 1번째 줄: 현재 날짜 및 시각 (알람 ON 시 '*' 표시, 울릴 때 'ALARM!' 표시)
+  // 알람/정각시보 체크는 타이머 화면 중에도 백그라운드에서 유지
   time_t now = time(nullptr);
   if (now >= 1700000000) {
     ntpSynced = true;
@@ -552,6 +908,54 @@ void updateDisplay() {
     localtime_r(&now, &ti);
     checkAlarm(ti);
     checkHourlyChime(ti);
+  }
+
+  // 스톱워치 활성 시 LCD를 스톱워치 화면으로 전환 (1줄: 00:00:00.00, 2줄: 상태)
+  if (swState != SW_IDLE) {
+    unsigned long msTotal = getStopwatchElapsedMs();
+    unsigned long cs = (msTotal % 1000UL) / 10UL;
+    unsigned long secTotal = msTotal / 1000UL;
+    unsigned long hh = (secTotal / 3600UL) % 100UL;
+    unsigned long mm = (secTotal % 3600UL) / 60UL;
+    unsigned long ss = secTotal % 60UL;
+    snprintf(line0, sizeof(line0), "  %02lu:%02lu:%02lu.%02lu   ", hh, mm, ss, cs);
+    if (swState == SW_READY) {
+      snprintf(line1, sizeof(line1), "  PRESS FLASH   ");
+    } else if (swState == SW_PAUSED) {
+      snprintf(line1, sizeof(line1), " STOPWATCH STOP ");
+    } else {
+      snprintf(line1, sizeof(line1), "  STOPWATCH RUN ");
+    }
+    lcdPrintLine(0, line0);
+    lcdPrintLine(1, line1);
+    return;
+  }
+
+  // 타이머 활성 시 LCD를 타이머 화면으로 전환 (1줄: 00 : 00 : 00, 2줄: 상태)
+  if (timerState != TIMER_IDLE) {
+    unsigned long rem = getTimerRemainingSec();
+    unsigned long hh = rem / 3600UL;
+    unsigned long mm = (rem % 3600UL) / 60UL;
+    unsigned long ss = rem % 60UL;
+    snprintf(line0, sizeof(line0), "  %02lu : %02lu : %02lu  ", hh, mm, ss);
+    if (timerState == TIMER_RINGING) {
+      snprintf(line1, sizeof(line1), "  TIMER DONE!   ");
+    } else if (timerState == TIMER_READY) {
+      snprintf(line1, sizeof(line1), "  PRESS FLASH   ");
+    } else if (timerState == TIMER_PAUSED) {
+      snprintf(line1, sizeof(line1), "  TIMER PAUSED  ");
+    } else {
+      snprintf(line1, sizeof(line1), "  TIMER RUN     ");
+    }
+    lcdPrintLine(0, line0);
+    lcdPrintLine(1, line1);
+    return;
+  }
+
+  // 1번째 줄: 현재 날짜 및 시각 (알람 ON 시 '*' 표시, 울릴 때 'ALARM!' 표시)
+  if (now >= 1700000000) {
+    struct tm ti;
+    localtime_r(&now, &ti);
     if (alarmRinging) {
       snprintf(line0, sizeof(line0), "ALARM!  %02d:%02d:%02d",
                ti.tm_hour, ti.tm_min, ti.tm_sec);
@@ -679,6 +1083,7 @@ void loop() {
   checkFlashButton();
   updateBuzzer();
   updateAlarm();
+  updateTimer();
 
   // 2초마다 DHT11 온습도 읽기
   if (nowMs - lastDhtReadMs >= DHT_READ_INTERVAL_MS) {
@@ -686,8 +1091,14 @@ void loop() {
     readDhtSensor();
   }
 
-  // 1초마다 LCD 시계/온습도 갱신
-  if (nowMs - lastClockUpdateMs >= CLOCK_UPDATE_INTERVAL_MS) {
+  // 스톱워치 작동 중 50ms(ms 표시), 타이머 작동 중 250ms, 평소 1초마다 LCD 갱신
+  unsigned long displayInterval = CLOCK_UPDATE_INTERVAL_MS;
+  if (swState == SW_RUNNING) {
+    displayInterval = 50UL;
+  } else if (timerState != TIMER_IDLE) {
+    displayInterval = 250UL;
+  }
+  if (nowMs - lastClockUpdateMs >= displayInterval) {
     lastClockUpdateMs = nowMs;
     updateDisplay();
   }
