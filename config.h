@@ -28,9 +28,18 @@
 //   ※ GPIO 과부하 방지를 위해 짧은 펄스(80~100ms)로만 구동합니다.
 #define BUZZER_PIN          D6
 #define BUZZER_ENABLED      true
-#define BUZZER_HOURLY_CHIME true   // 매시 정각(00분 00초) 짧은 2회 알림음
+#define BUZZER_HOURLY_CHIME true   // 매시 정각(00분 00초) 짧은 2회 알림음 기본값
 #define BUZZER_BEEP_ON_MS   90     // 1회 울림 시간 (ms, 짧게 유지)
 #define BUZZER_BEEP_OFF_MS  110    // 연속 울림 사이 휴지 시간 (ms)
+
+// [알람 & 웹 서버 설정]
+#define FLASH_BUTTON_PIN    D3     // NodeMCU 내장 FLASH 버튼 (GPIO 0, 알람 끄기용)
+#define MDNS_HOSTNAME       "clock" // 브라우저 접속 주소: http://clock.local
+#define WEB_SERVER_PORT     80
+#define ALARM_MAX_RING_MS   15000  // 알람 최대 울림 시간 (15초 후 자동 정지)
+#define ALARM_CYCLE_GAP_MS  700    // 알람 "삐-삐-" 패턴 사이 휴지 시간 (ms)
+#define EEPROM_SIZE         16
+#define EEPROM_MAGIC        0xA5
 
 // 2. Wi-Fi 설정 (선택 사항)
 //   - 아래 두 값을 비워두면("") WiFiManager가 자동으로 실행되어

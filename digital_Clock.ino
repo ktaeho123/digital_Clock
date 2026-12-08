@@ -16,23 +16,45 @@
  *  - reset : 저장된 Wi-Fi 설정을 초기화하고 재부팅
  *  - scan  : I2C 장치 주소 다시 스캔
  *  - beep  : 부저 짧은 알림음 테스트
+ *  - ip    : 웹 알람 접속 주소(IP / clock.local) 출력
+ *  - stop  : 울리고 있는 알람 정지
  */
 
 #include <Arduino.h>
 #include <Wire.h>
 #include <ESP8266WiFi.h>
+#include <ESP8266WebServer.h>
+#include <ESP8266mDNS.h>
+#include <EEPROM.h>
 #include <WiFiManager.h>
 #include <LiquidCrystal_I2C.h>
 #include <DHT.h>
 #include <time.h>
 
 #include "config.h"
+#include "web_ui.h"
 
 // 동적 주소 감지를 위해 포인터로 관리
 LiquidCrystal_I2C* lcd = nullptr;
 uint8_t detectedLcdAddr = 0;
 
 DHT dht(DHT_PIN, DHT_TYPE);
+ESP8266WebServer server(WEB_SERVER_PORT);
+
+// 알람 설정 (EEPROM 영구 저장)
+struct AlarmConfig {
+  uint8_t magic;
+  uint8_t enabled;
+  uint8_t hour;
+  uint8_t minute;
+  uint8_t hourlyChime;
+};
+
+AlarmConfig alarmConfig = {EEPROM_MAGIC, 0, 7, 0, BUZZER_HOURLY_CHIME ? 1 : 0};
+bool alarmRinging = false;
+unsigned long alarmStartMs = 0;
+int lastAlarmMinuteKey = -1;
+bool webServerStarted = false;
 
 // 온습도 상태 변수
 float currentTemp = NAN;
@@ -94,7 +116,7 @@ void updateBuzzer() {
 }
 
 void checkHourlyChime(const struct tm& ti) {
-  if (!BUZZER_ENABLED || !BUZZER_HOURLY_CHIME) return;
+  if (!BUZZER_ENABLED || !alarmConfig.hourlyChime || alarmRinging) return;
 
   // 매시 정각(00분 00~02초)에 한 번만 짧게 2회 알림음
   if (ti.tm_min == 0 && ti.tm_sec <= 2 && ti.tm_hour != lastChimeHour) {
@@ -102,6 +124,232 @@ void checkHourlyChime(const struct tm& ti) {
     Serial.printf("[BUZZER] 정각 시보 (%02d:00)\n", ti.tm_hour);
     triggerBuzzer(2);
   }
+}
+
+// ------------------------------------------------------------
+// EEPROM 알람 설정 저장 / 불러오기 및 알람 제어
+// ------------------------------------------------------------
+void loadAlarmSettings() {
+  EEPROM.begin(EEPROM_SIZE);
+  AlarmConfig stored;
+  EEPROM.get(0, stored);
+
+  if (stored.magic == EEPROM_MAGIC && stored.hour < 24 && stored.minute < 60) {
+    alarmConfig = stored;
+    Serial.printf("[ALARM] 저장된 설정 로드: %s (%02d:%02d), 정각시보=%s\n",
+                  alarmConfig.enabled ? "ON" : "OFF",
+                  alarmConfig.hour, alarmConfig.minute,
+                  alarmConfig.hourlyChime ? "ON" : "OFF");
+  } else {
+    alarmConfig.magic = EEPROM_MAGIC;
+    alarmConfig.enabled = 0;
+    alarmConfig.hour = 7;
+    alarmConfig.minute = 0;
+    alarmConfig.hourlyChime = BUZZER_HOURLY_CHIME ? 1 : 0;
+    EEPROM.put(0, alarmConfig);
+    EEPROM.commit();
+    Serial.println(F("[ALARM] 기본 알람 설정 초기화 완료 (07:00 OFF)"));
+  }
+}
+
+void saveAlarmSettings() {
+  alarmConfig.magic = EEPROM_MAGIC;
+  EEPROM.put(0, alarmConfig);
+  EEPROM.commit();
+}
+
+void startAlarm() {
+  alarmRinging = true;
+  alarmStartMs = millis();
+  Serial.printf("[ALARM] 알람 울림 시작! (%02d:%02d)\n", alarmConfig.hour, alarmConfig.minute);
+  triggerBuzzer(2);
+}
+
+void stopAlarm() {
+  if (!alarmRinging) return;
+  alarmRinging = false;
+  buzzerRemainingBeeps = 0;
+  buzzerIsOn = false;
+  digitalWrite(BUZZER_PIN, LOW);
+  Serial.println(F("[ALARM] 알람이 정지되었습니다."));
+}
+
+void checkAlarm(const struct tm& ti) {
+  if (!alarmConfig.enabled || alarmRinging) return;
+
+  int minuteKey = ti.tm_yday * 1440 + ti.tm_hour * 60 + ti.tm_min;
+  if (ti.tm_hour == alarmConfig.hour &&
+      ti.tm_min == alarmConfig.minute &&
+      ti.tm_sec <= 2 &&
+      minuteKey != lastAlarmMinuteKey) {
+    lastAlarmMinuteKey = minuteKey;
+    startAlarm();
+  }
+}
+
+void updateAlarm() {
+  if (!alarmRinging) return;
+
+  unsigned long nowMs = millis();
+  // 최대 울림 시간 초과 시 GPIO 보호를 위해 자동 정지
+  if (nowMs - alarmStartMs >= ALARM_MAX_RING_MS) {
+    Serial.println(F("[ALARM] 최대 울림 시간(15초) 경과로 자동 정지합니다."));
+    stopAlarm();
+    return;
+  }
+
+  // "삐-삐-" 2회 짧은 펄스 후 700ms 쉬고 다시 반복
+  if (!buzzerIsOn && buzzerRemainingBeeps == 0) {
+    if (nowMs - buzzerLastToggleMs >= ALARM_CYCLE_GAP_MS) {
+      triggerBuzzer(2);
+    }
+  }
+}
+
+void checkFlashButton() {
+  static unsigned long lastPressMs = 0;
+  if (digitalRead(FLASH_BUTTON_PIN) == LOW && millis() - lastPressMs > 300) {
+    lastPressMs = millis();
+    if (alarmRinging) {
+      Serial.println(F("[BUTTON] FLASH 버튼으로 알람을 껐습니다."));
+      stopAlarm();
+    }
+  }
+}
+
+// ------------------------------------------------------------
+// 내장 웹 서버 (알람 제어 페이지 & REST API)
+// ------------------------------------------------------------
+void sendCorsHeaders() {
+  server.sendHeader("Access-Control-Allow-Origin", "*");
+  server.sendHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
+  server.sendHeader("Access-Control-Allow-Headers", "Content-Type");
+}
+
+void handleOptions() {
+  sendCorsHeaders();
+  server.send(204);
+}
+
+void handleRoot() {
+  sendCorsHeaders();
+  server.send_P(200, "text/html; charset=utf-8", WEB_UI_HTML);
+}
+
+void handleApiStatus() {
+  sendCorsHeaders();
+
+  char timeBuf[16] = "--:--:--";
+  char dateBuf[16] = "";
+  time_t now = time(nullptr);
+  if (now >= 1700000000) {
+    struct tm ti;
+    localtime_r(&now, &ti);
+    snprintf(timeBuf, sizeof(timeBuf), "%02d:%02d:%02d", ti.tm_hour, ti.tm_min, ti.tm_sec);
+    snprintf(dateBuf, sizeof(dateBuf), "%04d/%02d/%02d", ti.tm_year + 1900, ti.tm_mon + 1, ti.tm_mday);
+  }
+
+  char tempBuf[16] = "null";
+  char humiBuf[16] = "null";
+  if (dhtHasValidReading) {
+    snprintf(tempBuf, sizeof(tempBuf), "%.1f", currentTemp);
+    snprintf(humiBuf, sizeof(humiBuf), "%.0f", currentHumi);
+  }
+
+  String ipStr = (WiFi.status() == WL_CONNECTED) ? WiFi.localIP().toString() : "";
+  char json[320];
+  snprintf(json, sizeof(json),
+           "{\"time\":\"%s\",\"date\":\"%s\",\"ntpSynced\":%s,"
+           "\"temp\":%s,\"humi\":%s,"
+           "\"alarmEnabled\":%s,\"alarmHour\":%u,\"alarmMinute\":%u,"
+           "\"alarmRinging\":%s,\"hourlyChime\":%s,\"ip\":\"%s\"}",
+           timeBuf, dateBuf, ntpSynced ? "true" : "false",
+           tempBuf, humiBuf,
+           alarmConfig.enabled ? "true" : "false",
+           alarmConfig.hour, alarmConfig.minute,
+           alarmRinging ? "true" : "false",
+           alarmConfig.hourlyChime ? "true" : "false",
+           ipStr.c_str());
+
+  server.send(200, "application/json", json);
+}
+
+void handleApiAlarm() {
+  sendCorsHeaders();
+
+  if (server.hasArg("hour") && server.hasArg("minute")) {
+    int h = server.arg("hour").toInt();
+    int m = server.arg("minute").toInt();
+    if (h >= 0 && h <= 23 && m >= 0 && m <= 59) {
+      alarmConfig.hour = (uint8_t)h;
+      alarmConfig.minute = (uint8_t)m;
+    }
+  }
+  if (server.hasArg("enabled")) {
+    alarmConfig.enabled = (server.arg("enabled").toInt() != 0) ? 1 : 0;
+  }
+  if (server.hasArg("chime")) {
+    alarmConfig.hourlyChime = (server.arg("chime").toInt() != 0) ? 1 : 0;
+  }
+
+  // 새 알람 시각으로 바꿨을 때 같은 분 재트리거 방지 해제
+  lastAlarmMinuteKey = -1;
+  if (!alarmConfig.enabled && alarmRinging) {
+    stopAlarm();
+  }
+
+  saveAlarmSettings();
+  Serial.printf("[WEB] 알람 설정 저장: %02d:%02d (%s), 정각시보=%s\n",
+                alarmConfig.hour, alarmConfig.minute,
+                alarmConfig.enabled ? "ON" : "OFF",
+                alarmConfig.hourlyChime ? "ON" : "OFF");
+
+  // 저장 확인용 짧은 비프 1회
+  if (!alarmRinging) {
+    triggerBuzzer(1);
+  }
+
+  server.send(200, "application/json", "{\"ok\":true}");
+}
+
+void handleApiAlarmStop() {
+  sendCorsHeaders();
+  stopAlarm();
+  server.send(200, "application/json", "{\"ok\":true}");
+}
+
+void handleApiBuzzerTest() {
+  sendCorsHeaders();
+  Serial.println(F("[WEB] 부저 테스트 요청"));
+  triggerBuzzer(2);
+  server.send(200, "application/json", "{\"ok\":true}");
+}
+
+void initWebServer() {
+  if (WiFi.status() != WL_CONNECTED) return;
+
+  if (MDNS.begin(MDNS_HOSTNAME)) {
+    MDNS.addService("http", "tcp", WEB_SERVER_PORT);
+    Serial.printf("[WEB] mDNS 시작됨: http://%s.local\n", MDNS_HOSTNAME);
+  }
+
+  server.on("/", HTTP_GET, handleRoot);
+  server.on("/api/status", HTTP_GET, handleApiStatus);
+  server.on("/api/alarm", HTTP_POST, handleApiAlarm);
+  server.on("/api/alarm", HTTP_OPTIONS, handleOptions);
+  server.on("/api/alarm/stop", HTTP_POST, handleApiAlarmStop);
+  server.on("/api/alarm/stop", HTTP_OPTIONS, handleOptions);
+  server.on("/api/buzzer/test", HTTP_POST, handleApiBuzzerTest);
+  server.on("/api/buzzer/test", HTTP_OPTIONS, handleOptions);
+
+  server.begin();
+  webServerStarted = true;
+  Serial.printf("[WEB] 알람 웹 서버 시작됨: http://%s\n", WiFi.localIP().toString().c_str());
+
+  // LCD에 접속 주소를 2.5초간 표시
+  lcdPrintLine(0, "Web Alarm Ready");
+  lcdPrintLine(1, WiFi.localIP().toString().c_str());
+  delay(2500);
 }
 
 // ------------------------------------------------------------
@@ -296,15 +544,24 @@ void updateDisplay() {
   char line0[17];
   char line1[17];
 
-  // 1번째 줄: 현재 날짜 및 시각 (MM/DD   HH:MM:SS -> 16자)
+  // 1번째 줄: 현재 날짜 및 시각 (알람 ON 시 '*' 표시, 울릴 때 'ALARM!' 표시)
   time_t now = time(nullptr);
   if (now >= 1700000000) {
     ntpSynced = true;
     struct tm ti;
     localtime_r(&now, &ti);
-    snprintf(line0, sizeof(line0), "%02d/%02d   %02d:%02d:%02d",
-             ti.tm_mon + 1, ti.tm_mday, ti.tm_hour, ti.tm_min, ti.tm_sec);
+    checkAlarm(ti);
     checkHourlyChime(ti);
+    if (alarmRinging) {
+      snprintf(line0, sizeof(line0), "ALARM!  %02d:%02d:%02d",
+               ti.tm_hour, ti.tm_min, ti.tm_sec);
+    } else if (alarmConfig.enabled) {
+      snprintf(line0, sizeof(line0), "%02d/%02d*  %02d:%02d:%02d",
+               ti.tm_mon + 1, ti.tm_mday, ti.tm_hour, ti.tm_min, ti.tm_sec);
+    } else {
+      snprintf(line0, sizeof(line0), "%02d/%02d   %02d:%02d:%02d",
+               ti.tm_mon + 1, ti.tm_mday, ti.tm_hour, ti.tm_min, ti.tm_sec);
+    }
   } else if (WiFi.status() == WL_CONNECTED) {
     snprintf(line0, sizeof(line0), "Time Syncing... ");
   } else {
@@ -352,6 +609,15 @@ void handleSerialCommands() {
   } else if (cmd == "beep") {
     Serial.println(F("[BUZZER] 테스트 비프음 (2회)"));
     triggerBuzzer(2);
+  } else if (cmd == "ip") {
+    if (WiFi.status() == WL_CONNECTED) {
+      Serial.printf("[WEB] 접속 주소: http://%s 또는 http://%s.local\n",
+                    WiFi.localIP().toString().c_str(), MDNS_HOSTNAME);
+    } else {
+      Serial.println(F("[WEB] Wi-Fi에 연결되어 있지 않습니다."));
+    }
+  } else if (cmd == "stop") {
+    stopAlarm();
   }
 }
 
@@ -366,7 +632,9 @@ void setup() {
   Serial.println(F(" ESP8266 Digital Clock & DHT11 Monitor"));
   Serial.println(F("========================================"));
 
+  pinMode(FLASH_BUTTON_PIN, INPUT_PULLUP);
   initBuzzer();
+  loadAlarmSettings();
   dht.begin();
   initLcd();
 
@@ -393,6 +661,7 @@ void setup() {
 
   initWifi();
   initNtpTime();
+  initWebServer();
 
   // 첫 측정 및 화면 출력
   readDhtSensor();
@@ -402,8 +671,14 @@ void setup() {
 void loop() {
   unsigned long nowMs = millis();
 
+  if (webServerStarted) {
+    server.handleClient();
+    MDNS.update();
+  }
   handleSerialCommands();
+  checkFlashButton();
   updateBuzzer();
+  updateAlarm();
 
   // 2초마다 DHT11 온습도 읽기
   if (nowMs - lastDhtReadMs >= DHT_READ_INTERVAL_MS) {
