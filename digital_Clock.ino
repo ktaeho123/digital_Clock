@@ -81,6 +81,10 @@ enum StopwatchState {
 StopwatchState swState = SW_IDLE;
 unsigned long swElapsedMs = 0;
 unsigned long swStartMs = 0;
+const uint8_t MAX_SW_LAPS = 20;
+unsigned long swLaps[MAX_SW_LAPS];
+uint8_t swLapCount = 0;
+unsigned long swLapBannerUntilMs = 0;
 
 // 전방 선언
 void updateDisplay();
@@ -382,15 +386,32 @@ const char* getStopwatchStateStr() {
 void setStopwatchReady() {
   if (timerState != TIMER_IDLE) resetTimer();
   swElapsedMs = 0;
+  swLapCount = 0;
+  swLapBannerUntilMs = 0;
   swState = SW_READY;
   Serial.println(F("[SW] 시작 대기 상태 (FLASH 버튼 또는 웹에서 시작)"));
   updateDisplay();
+}
+
+void addStopwatchLapMs(unsigned long lapMs) {
+  if (swLapCount < MAX_SW_LAPS) {
+    swLaps[swLapCount++] = lapMs;
+  } else {
+    for (uint8_t i = 1; i < MAX_SW_LAPS; i++) {
+      swLaps[i - 1] = swLaps[i];
+    }
+    swLaps[MAX_SW_LAPS - 1] = lapMs;
+  }
+  swLapBannerUntilMs = millis() + 1000UL;
+  Serial.printf("[SW] 랩 #%u 기록: %lu ms\n", swLapCount, lapMs);
 }
 
 void toggleStopwatch() {
   if (timerState != TIMER_IDLE) resetTimer();
   if (swState == SW_IDLE || swState == SW_READY) {
     swElapsedMs = 0;
+    swLapCount = 0;
+    swLapBannerUntilMs = 0;
     swStartMs = millis();
     swState = SW_RUNNING;
     Serial.println(F("[SW] 스톱워치 시작"));
@@ -398,6 +419,7 @@ void toggleStopwatch() {
   } else if (swState == SW_RUNNING) {
     swElapsedMs += (millis() - swStartMs);
     swState = SW_PAUSED;
+    addStopwatchLapMs(swElapsedMs);
     Serial.printf("[SW] 스톱워치 정지 (%lu ms)\n", swElapsedMs);
     updateDisplay();
   } else if (swState == SW_PAUSED) {
@@ -408,9 +430,18 @@ void toggleStopwatch() {
   }
 }
 
+bool recordStopwatchLap() {
+  if (swState != SW_RUNNING) return false;
+  addStopwatchLapMs(getStopwatchElapsedMs());
+  updateDisplay();
+  return true;
+}
+
 void resetStopwatch() {
   swState = SW_IDLE;
   swElapsedMs = 0;
+  swLapCount = 0;
+  swLapBannerUntilMs = 0;
   Serial.println(F("[SW] 스톱워치 초기화 -> 시계 화면 복귀"));
   updateDisplay();
 }
@@ -512,14 +543,24 @@ void handleApiStatus() {
   String ipStr = (WiFi.status() == WL_CONNECTED) ? WiFi.localIP().toString() : "";
   unsigned long timerRemSec = getTimerRemainingSec();
   unsigned long swMs = getStopwatchElapsedMs();
-  char json[512];
+  char lapsBuf[256] = "[";
+  size_t pos = 1;
+  for (uint8_t i = 0; i < swLapCount && pos + 14 < sizeof(lapsBuf); i++) {
+    int written = snprintf(lapsBuf + pos, sizeof(lapsBuf) - pos, "%s%lu", (i > 0) ? "," : "", swLaps[i]);
+    if (written > 0) pos += (size_t)written;
+  }
+  if (pos + 2 <= sizeof(lapsBuf)) {
+    lapsBuf[pos++] = ']';
+    lapsBuf[pos] = '\0';
+  }
+  char json[768];
   snprintf(json, sizeof(json),
            "{\"time\":\"%s\",\"date\":\"%s\",\"ntpSynced\":%s,"
            "\"temp\":%s,\"humi\":%s,"
            "\"alarmEnabled\":%s,\"alarmHour\":%u,\"alarmMinute\":%u,"
            "\"alarmRinging\":%s,\"hourlyChime\":%s,\"ip\":\"%s\","
            "\"timerState\":\"%s\",\"timerRemainingSec\":%lu,"
-           "\"swState\":\"%s\",\"swElapsedMs\":%lu}",
+           "\"swState\":\"%s\",\"swElapsedMs\":%lu,\"swLaps\":%s}",
            timeBuf, dateBuf, ntpSynced ? "true" : "false",
            tempBuf, humiBuf,
            alarmConfig.enabled ? "true" : "false",
@@ -530,7 +571,8 @@ void handleApiStatus() {
            getTimerStateStr(),
            timerRemSec,
            getStopwatchStateStr(),
-           swMs);
+           swMs,
+           lapsBuf);
 
   server.send(200, "application/json", json);
 }
@@ -661,6 +703,17 @@ void handleApiStopwatchToggle() {
   server.send(200, "application/json", "{\"ok\":true}");
 }
 
+void handleApiStopwatchLap() {
+  sendCorsHeaders();
+  if (!recordStopwatchLap()) {
+    server.send(400, "application/json", "{\"ok\":false,\"error\":\"stopwatch not running\"}");
+    return;
+  }
+  char resp[48];
+  snprintf(resp, sizeof(resp), "{\"ok\":true,\"lapCount\":%u}", swLapCount);
+  server.send(200, "application/json", resp);
+}
+
 void handleApiStopwatchReset() {
   sendCorsHeaders();
   resetStopwatch();
@@ -695,6 +748,8 @@ void initWebServer() {
   server.on("/api/stopwatch/ready", HTTP_OPTIONS, handleOptions);
   server.on("/api/stopwatch/toggle", HTTP_POST, handleApiStopwatchToggle);
   server.on("/api/stopwatch/toggle", HTTP_OPTIONS, handleOptions);
+  server.on("/api/stopwatch/lap", HTTP_POST, handleApiStopwatchLap);
+  server.on("/api/stopwatch/lap", HTTP_OPTIONS, handleOptions);
   server.on("/api/stopwatch/reset", HTTP_POST, handleApiStopwatchReset);
   server.on("/api/stopwatch/reset", HTTP_OPTIONS, handleOptions);
 
@@ -921,6 +976,8 @@ void updateDisplay() {
     snprintf(line0, sizeof(line0), "  %02lu:%02lu:%02lu.%02lu   ", hh, mm, ss, cs);
     if (swState == SW_READY) {
       snprintf(line1, sizeof(line1), "  PRESS FLASH   ");
+    } else if (swLapBannerUntilMs > 0 && (long)(swLapBannerUntilMs - millis()) > 0) {
+      snprintf(line1, sizeof(line1), " LAP #%02u SAVED  ", swLapCount);
     } else if (swState == SW_PAUSED) {
       snprintf(line1, sizeof(line1), " STOPWATCH STOP ");
     } else {

@@ -150,6 +150,23 @@ const char WEB_UI_HTML[] PROGMEM = R"rawliteral(
     .toast { text-align: center; font-size: 0.9rem; color: #86efac; min-height: 22px; margin-top: 12px; }
     .toast.err { color: #fca5a5; }
     .footer-note { text-align: center; font-size: 0.82rem; color: var(--muted); line-height: 1.55; }
+    .lap-box {
+      margin-top: 14px; background: rgba(15, 23, 42, 0.55); border: 1px solid var(--card-border);
+      border-radius: 14px; padding: 12px 14px; max-height: 210px; overflow-y: auto;
+    }
+    .lap-header {
+      display: flex; justify-content: space-between; font-size: 0.8rem; color: var(--muted);
+      padding-bottom: 6px; margin-bottom: 6px; border-bottom: 1px solid rgba(51, 65, 85, 0.7);
+    }
+    .lap-item {
+      display: flex; justify-content: space-between; align-items: center; padding: 6px 0;
+      font-size: 0.92rem; font-variant-numeric: tabular-nums; border-bottom: 1px solid rgba(51, 65, 85, 0.35);
+    }
+    .lap-item:last-child { border-bottom: none; }
+    .lap-num { color: var(--accent); font-weight: 700; min-width: 48px; }
+    .lap-diff { color: var(--muted); font-size: 0.85rem; }
+    .lap-total { font-weight: 700; }
+    .lap-empty { text-align: center; font-size: 0.85rem; color: var(--muted); padding: 8px 0; }
     @media (max-width: 460px) {
       .card { padding: 20px; }
       .clock-time { font-size: 3.1rem; }
@@ -300,12 +317,17 @@ const char WEB_UI_HTML[] PROGMEM = R"rawliteral(
             <button id="swToggleBtn" class="btn-primary" onclick="toggleStopwatch()">시작/정지</button>
             <button class="btn-secondary" onclick="resetStopwatch()">초기화</button>
           </div>
+          <button class="btn-secondary" onclick="recordLap()">🏁 랩타임 기록</button>
+        </div>
+        <div class="lap-box">
+          <div class="lap-header"><span>랩</span><span>구간</span><span>누적 시간</span></div>
+          <div id="swLapList" class="lap-empty">기록된 랩타임이 없습니다.</div>
         </div>
         <div id="swToast" class="toast"></div>
       </div>
       <div class="footer-note">
-        FLASH 짧게: 스톱워치 시작·정지<br />
-        FLASH 2초 길게: 스톱워치 초기화 (Wi-Fi 유지)
+        FLASH 짧게: 스톱워치 시작 / 정지(정지 시 랩타임 자동 기록)<br />
+        FLASH 2초 길게: 스톱워치 및 랩타임 초기화 (Wi-Fi 유지)
       </div>
     </div>
   </div>
@@ -346,6 +368,24 @@ const char WEB_UI_HTML[] PROGMEM = R"rawliteral(
       const mm = Math.floor((totalSec % 3600) / 60);
       const ss = totalSec % 60;
       return `${pad2(hh)}:${pad2(mm)}:${pad2(ss)}.${pad2(cs)}`;
+    }
+    function renderLaps(laps) {
+      const box = document.getElementById("swLapList");
+      if (!box) return;
+      if (!Array.isArray(laps) || laps.length === 0) {
+        box.className = "lap-empty";
+        box.textContent = "기록된 랩타임이 없습니다.";
+        return;
+      }
+      box.className = "";
+      let html = "";
+      for (let i = laps.length - 1; i >= 0; i--) {
+        const total = Number(laps[i]) || 0;
+        const prev = i > 0 ? (Number(laps[i - 1]) || 0) : 0;
+        const diff = Math.max(0, total - prev);
+        html += `<div class="lap-item"><span class="lap-num">Lap ${i + 1}</span><span class="lap-diff">+${formatStopwatch(diff)}</span><span class="lap-total">${formatStopwatch(total)}</span></div>`;
+      }
+      box.innerHTML = html;
     }
     function renderStopwatchSmooth() {
       const displayMs = (currentSwState === "running")
@@ -440,6 +480,7 @@ const char WEB_UI_HTML[] PROGMEM = R"rawliteral(
         swSyncPerfMs = performance.now();
         const swText = formatStopwatch(swBaseElapsedMs);
         document.getElementById("swDisplay").textContent = swText;
+        renderLaps(data.swLaps);
         const swBadge = document.getElementById("swBadge");
         const navSwSub = document.getElementById("navSwSub");
         if (currentSwState === "ready") {
@@ -628,6 +669,20 @@ const char WEB_UI_HTML[] PROGMEM = R"rawliteral(
         fetchStatus();
       } catch (e) {
         showToast("스톱워치 시작/정지 실패", true, "swToast");
+      }
+    }
+
+    async function recordLap() {
+      try {
+        const res = await fetch("/api/stopwatch/lap", { method: "POST" });
+        if (!res.ok) {
+          showToast("스톱워치가 작동 중일 때만 랩타임을 기록할 수 있습니다.", true, "swToast");
+          return;
+        }
+        showToast("랩타임을 기록했습니다!", false, "swToast");
+        fetchStatus();
+      } catch (e) {
+        showToast("랩타임 기록 실패", true, "swToast");
       }
     }
 
