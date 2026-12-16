@@ -75,6 +75,10 @@
 - `POST /api/lcd/message` : `line1`, `line2`, `duration`(초, `0`은 유지) 전달 시 짧은 확인 비프음 1회와 함께 LCD 출력
 - `POST /api/lcd/clear` : 메시지 즉시 종료 및 시계·온습도 화면 복귀
 
+### 5.3 다중 알람(최대 6개) 및 부저 소리 모드 4단계 고도화
+- **다중 알람 (`EEPROM_SIZE = 64`, `EEPROM_MAGIC = 0xA6`)**: 단일 알람 구조를 스마트폰 알람 앱 형태의 최대 6개 목록으로 확장해 추가(`POST /api/alarm/add`), 개별 ON/OFF(`POST /api/alarm/toggle`), 삭제(`POST /api/alarm/delete`)를 모두 EEPROM에 영구 저장합니다.
+- **부저 소리 모드 4단계 (`POST /api/alarm/settings`)**: 능동 부저(`SM-1205C`)의 물리적 특성을 고려해 소리 깨짐 없이 체감 강도를 조절할 수 있도록 `무음(화면만) / 약하게(50ms×1회) / 보통(90ms×2회) / 강하게(90ms×3회)` 모드를 추가했습니다.
+
 ---
 
 ## 6. GitHub 연동 및 Vercel 웹 배포

@@ -512,6 +512,73 @@ const char WEB_UI_HTML[] PROGMEM = R"rawliteral(
       font-size: 0.92rem;
       margin-bottom: 12px;
     }
+    .alarm-add-bar {
+      display: flex;
+      gap: 8px;
+      align-items: center;
+      margin-bottom: 14px;
+    }
+    .alarm-add-bar input[type="time"] {
+      flex: 1;
+      min-width: 0;
+    }
+    .alarm-list {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      margin-bottom: 18px;
+    }
+    .alarm-item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      background: rgba(15, 23, 42, 0.72);
+      border: 1px solid var(--card-border);
+      border-radius: 14px;
+      padding: 12px 14px;
+      gap: 10px;
+    }
+    .alarm-item.off .alarm-item-time {
+      color: var(--muted);
+    }
+    .alarm-item-time {
+      font-size: 1.55rem;
+      font-weight: 800;
+      font-variant-numeric: tabular-nums;
+      letter-spacing: 1px;
+    }
+    .alarm-item-actions {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+    .alarm-del-btn {
+      background: rgba(239, 68, 68, 0.16);
+      border: 1px solid rgba(239, 68, 68, 0.4);
+      color: #fca5a5;
+      border-radius: 9px;
+      padding: 6px 10px;
+      font-size: 0.82rem;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    .alarm-del-btn:hover {
+      background: rgba(239, 68, 68, 0.3);
+    }
+    .alarm-empty {
+      text-align: center;
+      color: var(--muted);
+      font-size: 0.88rem;
+      padding: 18px 10px;
+      background: rgba(15, 23, 42, 0.45);
+      border: 1px dashed var(--card-border);
+      border-radius: 14px;
+    }
+    .divider {
+      height: 1px;
+      background: var(--card-border);
+      margin: 14px 0;
+    }
   </style>
 </head>
 <body>
@@ -599,31 +666,41 @@ const char WEB_UI_HTML[] PROGMEM = R"rawliteral(
       </div>
 
       <div class="card">
-        <div class="section-title">⏰ 알람 설정</div>
+        <div class="header" style="margin-bottom:12px;">
+          <span class="section-title" style="margin-bottom:0;">⏰ 알람 목록</span>
+          <span id="alarmCountBadge" class="badge">0 / 6</span>
+        </div>
 
-        <div class="row">
-          <label for="alarmTime">알람 시각</label>
+        <div class="alarm-add-bar">
           <input type="time" id="alarmTime" value="07:00" />
+          <button class="btn-primary" style="padding:11px 16px;white-space:nowrap;" onclick="addAlarm()">+ 알람 추가</button>
         </div>
 
-        <div class="row">
-          <label for="alarmEnabled">알람 켜기 / 끄기</label>
-          <label class="switch">
-            <input type="checkbox" id="alarmEnabled" />
-            <span class="slider"></span>
-          </label>
+        <div id="alarmList" class="alarm-list">
+          <div class="alarm-empty">알람 목록을 불러오는 중...</div>
         </div>
+
+        <div class="divider"></div>
 
         <div class="row">
           <label for="hourlyChime">매시 정각 시보 알림</label>
           <label class="switch">
-            <input type="checkbox" id="hourlyChime" checked />
+            <input type="checkbox" id="hourlyChime" checked onchange="saveSoundSettings()" />
             <span class="slider"></span>
           </label>
         </div>
 
+        <div class="row">
+          <label for="buzzerMode">부저 소리 모드</label>
+          <select id="buzzerMode" class="lcd-select" style="width:auto;margin-bottom:0;padding:8px 10px;" onchange="saveSoundSettings()">
+            <option value="0">무음 (화면만)</option>
+            <option value="1">약하게 (짧은 1회)</option>
+            <option value="2" selected>보통 (기본 2회)</option>
+            <option value="3">강하게 (빠른 3회)</option>
+          </select>
+        </div>
+
         <div class="btn-group">
-          <button class="btn-primary" onclick="saveAlarm()">알람 설정 저장</button>
           <div class="btn-row">
             <button class="btn-secondary" onclick="setOneMinuteLater()">+1분 뒤 테스트</button>
             <button class="btn-secondary" onclick="testBuzzer()">부저 테스트</button>
@@ -1353,9 +1430,23 @@ ESP8266 READY   </div>
           badge.className = "badge";
         }
 
-        document.getElementById("navAlarmSub").textContent = data.alarmEnabled
-          ? `${pad2(data.alarmHour)}:${pad2(data.alarmMinute)} ON`
-          : "OFF";
+        if (Array.isArray(data.alarms)) {
+          renderAlarmList(data.alarms);
+          const enabledAlarms = data.alarms.filter((a) => a.en);
+          if (enabledAlarms.length === 0) {
+            document.getElementById("navAlarmSub").textContent = "OFF";
+          } else if (enabledAlarms.length === 1) {
+            document.getElementById("navAlarmSub").textContent =
+              `${pad2(enabledAlarms[0].h)}:${pad2(enabledAlarms[0].m)} ON`;
+          } else {
+            document.getElementById("navAlarmSub").textContent =
+              `${pad2(enabledAlarms[0].h)}:${pad2(enabledAlarms[0].m)} 외 ${enabledAlarms.length - 1}개`;
+          }
+        } else {
+          document.getElementById("navAlarmSub").textContent = data.alarmEnabled
+            ? `${pad2(data.alarmHour)}:${pad2(data.alarmMinute)} ON`
+            : "OFF";
+        }
 
         const lcdBadge = document.getElementById("lcdMsgBadge");
         const navLcdSub = document.getElementById("navLcdSub");
@@ -1449,10 +1540,10 @@ ESP8266 READY   </div>
         }
 
         if (!initializedForm) {
-          document.getElementById("alarmTime").value =
-            pad2(data.alarmHour) + ":" + pad2(data.alarmMinute);
-          document.getElementById("alarmEnabled").checked = !!data.alarmEnabled;
           document.getElementById("hourlyChime").checked = !!data.hourlyChime;
+          if (data.buzzerMode !== undefined && data.buzzerMode !== null) {
+            document.getElementById("buzzerMode").value = String(data.buzzerMode);
+          }
           initializedForm = true;
         }
       } catch (e) {
@@ -1527,31 +1618,106 @@ ESP8266 READY   </div>
       if (currentAlarmRinging) await stopAlarm();
     }
 
-    async function saveAlarm() {
+    function renderAlarmList(alarms) {
+      const box = document.getElementById("alarmList");
+      const badge = document.getElementById("alarmCountBadge");
+      if (badge) badge.textContent = `${alarms.length} / 6`;
+      if (!box) return;
+      if (!alarms || alarms.length === 0) {
+        box.innerHTML = `<div class="alarm-empty">등록된 알람이 없습니다.<br/>위에서 시간을 고르고 <strong>+ 알람 추가</strong>를 눌러보세요!</div>`;
+        return;
+      }
+      box.innerHTML = alarms.map((a, idx) => `
+        <div class="alarm-item ${a.en ? "" : "off"}">
+          <span class="alarm-item-time">${pad2(a.h)}:${pad2(a.m)}</span>
+          <div class="alarm-item-actions">
+            <label class="switch">
+              <input type="checkbox" ${a.en ? "checked" : ""} onchange="toggleAlarmItem(${idx}, this.checked)" />
+              <span class="slider"></span>
+            </label>
+            <button class="alarm-del-btn" onclick="deleteAlarmItem(${idx})">삭제</button>
+          </div>
+        </div>
+      `).join("");
+    }
+
+    function getLocalApiTarget() {
+      return (!isHttpsPage && discoveredLocalBase) ? discoveredLocalBase : apiBase;
+    }
+
+    async function addAlarm() {
       const timeVal = document.getElementById("alarmTime").value;
       if (!timeVal || !timeVal.includes(":")) {
-        showToast("알람 시각을 선택하세요.", true);
+        showToast("추가할 알람 시각을 선택하세요.", true);
         return;
       }
       const [h, m] = timeVal.split(":").map(Number);
-      const enabled = document.getElementById("alarmEnabled").checked ? 1 : 0;
-      const chime = document.getElementById("hourlyChime").checked ? 1 : 0;
-
+      const targetBase = getLocalApiTarget();
       try {
-        await sendCommand(
-          "set_alarm",
-          { hour: h, minute: m, enabled, chime },
-          "/api/alarm",
-          `enabled=${enabled}&hour=${h}&minute=${m}&chime=${chime}`
-        );
-        showToast(
-          enabled
-            ? `알람 저장 요청 완료! (${pad2(h)}:${pad2(m)} ON)`
-            : "알람 꺼짐 설정을 보냈습니다."
-        );
-        setTimeout(fetchStatus, 1500);
+        const res = await fetchWithTimeout((targetBase || "") + "/api/alarm/add", {
+          method: "POST",
+          headers: { "Content-Type": "application/x-www-form-urlencoded" },
+          body: `hour=${h}&minute=${m}&enabled=1`
+        }, 1200);
+        if (!res.ok) {
+          const err = await res.json().catch(() => ({}));
+          showToast(err.error || "알람 추가 실패 (최대 6개)", true);
+          return;
+        }
+        showToast(`알람 ${pad2(h)}:${pad2(m)} 추가 완료!`);
+        setTimeout(fetchStatus, 150);
       } catch (e) {
-        showToast("저장 실패: 시계와 연결을 확인하세요.", true);
+        showToast("알람 추가 실패: 로컬 직통 연결을 확인하세요.", true);
+      }
+    }
+
+    async function toggleAlarmItem(idx, enabled) {
+      const targetBase = getLocalApiTarget();
+      try {
+        const res = await fetchWithTimeout((targetBase || "") + "/api/alarm/toggle", {
+          method: "POST",
+          headers: { "Content-Type": "application/x-www-form-urlencoded" },
+          body: `index=${idx}&enabled=${enabled ? 1 : 0}`
+        }, 1200);
+        if (!res.ok) throw new Error("HTTP " + res.status);
+        showToast(enabled ? "알람을 켰습니다." : "알람을 껐습니다.");
+        setTimeout(fetchStatus, 150);
+      } catch (e) {
+        showToast("알람 ON/OFF 변경 실패", true);
+        fetchStatus();
+      }
+    }
+
+    async function deleteAlarmItem(idx) {
+      const targetBase = getLocalApiTarget();
+      try {
+        const res = await fetchWithTimeout((targetBase || "") + "/api/alarm/delete", {
+          method: "POST",
+          headers: { "Content-Type": "application/x-www-form-urlencoded" },
+          body: `index=${idx}`
+        }, 1200);
+        if (!res.ok) throw new Error("HTTP " + res.status);
+        showToast("알람을 삭제했습니다.");
+        setTimeout(fetchStatus, 150);
+      } catch (e) {
+        showToast("알람 삭제 실패", true);
+      }
+    }
+
+    async function saveSoundSettings() {
+      const chime = document.getElementById("hourlyChime").checked ? 1 : 0;
+      const buzzerMode = parseInt(document.getElementById("buzzerMode").value, 10);
+      const targetBase = getLocalApiTarget();
+      try {
+        const res = await fetchWithTimeout((targetBase || "") + "/api/alarm/settings", {
+          method: "POST",
+          headers: { "Content-Type": "application/x-www-form-urlencoded" },
+          body: `chime=${chime}&buzzerMode=${buzzerMode}`
+        }, 1200);
+        if (!res.ok) throw new Error("HTTP " + res.status);
+        showToast("소리 설정이 저장되었습니다.");
+      } catch (e) {
+        showToast("소리 설정 저장 실패", true);
       }
     }
 
@@ -1565,8 +1731,7 @@ ESP8266 READY   </div>
       base.setMinutes(base.getMinutes() + 1);
       document.getElementById("alarmTime").value =
         pad2(base.getHours()) + ":" + pad2(base.getMinutes());
-      document.getElementById("alarmEnabled").checked = true;
-      saveAlarm();
+      addAlarm();
     }
 
     async function stopAlarm() {
@@ -1580,9 +1745,10 @@ ESP8266 READY   </div>
     }
 
     async function testBuzzer() {
+      const buzzerMode = parseInt(document.getElementById("buzzerMode").value, 10);
       try {
-        await sendCommand("buzzer_test", {}, "/api/buzzer/test");
-        showToast("부저 테스트 신호를 보냈습니다! (1~3초 내 울립니다)");
+        await sendCommand("buzzer_test", { buzzerMode }, "/api/buzzer/test", `buzzerMode=${buzzerMode}`);
+        showToast(buzzerMode === 0 ? "무음 모드입니다 (부저가 울리지 않습니다)." : "선택한 모드로 부저 테스트를 울렸습니다!");
       } catch (e) {
         showToast("부저 테스트 실패: 연결을 확인하세요.", true);
       }

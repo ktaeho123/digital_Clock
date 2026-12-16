@@ -39,8 +39,8 @@
 #define ALARM_MAX_RING_MS   15000  // 알람 최대 울림 시간 (15초 후 자동 정지)
 #define TIMER_MAX_RING_MS   15000  // 타이머 종료 부저 최대 울림 시간 (15초 후 자동 정지)
 #define ALARM_CYCLE_GAP_MS  700    // 알람 "삐-삐-" 패턴 사이 휴지 시간 (ms)
-#define EEPROM_SIZE         16
-#define EEPROM_MAGIC        0xA5
+#define EEPROM_SIZE         64
+#define EEPROM_MAGIC        0xA6
 
 // 2. Wi-Fi 설정 (선택 사항)
 //   - 아래 두 값을 비워두면("") WiFiManager가 자동으로 실행되어

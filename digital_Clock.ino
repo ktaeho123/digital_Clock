@@ -41,20 +41,56 @@ uint8_t detectedLcdAddr = 0;
 DHT dht(DHT_PIN, DHT_TYPE);
 ESP8266WebServer server(WEB_SERVER_PORT);
 
-// 알람 설정 (EEPROM 영구 저장)
-struct AlarmConfig {
-  uint8_t magic;
-  uint8_t enabled;
-  uint8_t hour;
-  uint8_t minute;
-  uint8_t hourlyChime;
+// 다중 알람 설정 (최대 6개, EEPROM 영구 저장)
+constexpr uint8_t MAX_ALARMS = 6;
+
+struct AlarmItem {
+  uint8_t active;   // 1=등록됨, 0=빈 슬롯
+  uint8_t enabled;  // 1=ON, 0=OFF
+  uint8_t hour;     // 0~23
+  uint8_t minute;   // 0~59
 };
 
-AlarmConfig alarmConfig = {EEPROM_MAGIC, 0, 7, 0, BUZZER_HOURLY_CHIME ? 1 : 0};
+struct AlarmConfig {
+  uint8_t magic;
+  uint8_t hourlyChime;
+  uint8_t buzzerMode; // 0=무음, 1=약하게(50ms x1), 2=보통(90ms x2), 3=강하게(90ms x3)
+  AlarmItem items[MAX_ALARMS];
+};
+
+AlarmConfig alarmConfig = {EEPROM_MAGIC, BUZZER_HOURLY_CHIME ? 1 : 0, 2, {}};
 bool alarmRinging = false;
+uint8_t ringingAlarmHour = 0;
+uint8_t ringingAlarmMinute = 0;
 unsigned long alarmStartMs = 0;
 int lastAlarmMinuteKey = -1;
 bool webServerStarted = false;
+
+bool hasAnyAlarmEnabled() {
+  for (uint8_t i = 0; i < MAX_ALARMS; i++) {
+    if (alarmConfig.items[i].active && alarmConfig.items[i].enabled) return true;
+  }
+  return false;
+}
+
+void getPrimaryAlarmTime(uint8_t& outH, uint8_t& outM) {
+  for (uint8_t i = 0; i < MAX_ALARMS; i++) {
+    if (alarmConfig.items[i].active && alarmConfig.items[i].enabled) {
+      outH = alarmConfig.items[i].hour;
+      outM = alarmConfig.items[i].minute;
+      return;
+    }
+  }
+  for (uint8_t i = 0; i < MAX_ALARMS; i++) {
+    if (alarmConfig.items[i].active) {
+      outH = alarmConfig.items[i].hour;
+      outM = alarmConfig.items[i].minute;
+      return;
+    }
+  }
+  outH = 7;
+  outM = 0;
+}
 
 // 타이머 상태 관리
 enum TimerState {
@@ -127,8 +163,19 @@ void initBuzzer() {
   digitalWrite(BUZZER_PIN, LOW);
 }
 
+unsigned long getBuzzerOnMs() {
+  return (alarmConfig.buzzerMode == 1) ? 50UL : (unsigned long)BUZZER_BEEP_ON_MS;
+}
+
+uint8_t getAlarmCycleBeeps() {
+  if (alarmConfig.buzzerMode == 0) return 0;
+  if (alarmConfig.buzzerMode == 1) return 1;
+  if (alarmConfig.buzzerMode == 3) return 3;
+  return 2;
+}
+
 void triggerBuzzer(uint8_t count) {
-  if (!BUZZER_ENABLED || count == 0) return;
+  if (!BUZZER_ENABLED || count == 0 || alarmConfig.buzzerMode == 0) return;
   buzzerRemainingBeeps = count;
   buzzerIsOn = true;
   buzzerLastToggleMs = millis();
@@ -140,7 +187,7 @@ void updateBuzzer() {
 
   unsigned long nowMs = millis();
   if (buzzerIsOn) {
-    if (nowMs - buzzerLastToggleMs >= BUZZER_BEEP_ON_MS) {
+    if (nowMs - buzzerLastToggleMs >= getBuzzerOnMs()) {
       digitalWrite(BUZZER_PIN, LOW);
       buzzerIsOn = false;
       buzzerLastToggleMs = nowMs;
@@ -176,21 +223,33 @@ void loadAlarmSettings() {
   AlarmConfig stored;
   EEPROM.get(0, stored);
 
-  if (stored.magic == EEPROM_MAGIC && stored.hour < 24 && stored.minute < 60) {
+  if (stored.magic == EEPROM_MAGIC) {
     alarmConfig = stored;
-    Serial.printf("[ALARM] 저장된 설정 로드: %s (%02d:%02d), 정각시보=%s\n",
-                  alarmConfig.enabled ? "ON" : "OFF",
-                  alarmConfig.hour, alarmConfig.minute,
-                  alarmConfig.hourlyChime ? "ON" : "OFF");
+    if (alarmConfig.buzzerMode > 3) alarmConfig.buzzerMode = 2;
+    uint8_t cnt = 0;
+    for (uint8_t i = 0; i < MAX_ALARMS; i++) {
+      if (alarmConfig.items[i].active &&
+          alarmConfig.items[i].hour < 24 &&
+          alarmConfig.items[i].minute < 60) {
+        alarmConfig.items[i].active = 1;
+        alarmConfig.items[i].enabled = alarmConfig.items[i].enabled ? 1 : 0;
+        cnt++;
+      } else {
+        alarmConfig.items[i] = {0, 0, 0, 0};
+      }
+    }
+    Serial.printf("[ALARM] 다중 알람 로드 완료: %u개, 정각시보=%s, 부저모드=%u\n",
+                  cnt, alarmConfig.hourlyChime ? "ON" : "OFF", alarmConfig.buzzerMode);
   } else {
+    memset(&alarmConfig, 0, sizeof(alarmConfig));
     alarmConfig.magic = EEPROM_MAGIC;
-    alarmConfig.enabled = 0;
-    alarmConfig.hour = 7;
-    alarmConfig.minute = 0;
     alarmConfig.hourlyChime = BUZZER_HOURLY_CHIME ? 1 : 0;
+    alarmConfig.buzzerMode = 2;
+    // 기본 예시 알람 1개 (07:00 OFF)
+    alarmConfig.items[0] = {1, 0, 7, 0};
     EEPROM.put(0, alarmConfig);
     EEPROM.commit();
-    Serial.println(F("[ALARM] 기본 알람 설정 초기화 완료 (07:00 OFF)"));
+    Serial.println(F("[ALARM] 다중 알람 EEPROM 초기화 완료 (기본 07:00 OFF)"));
   }
 }
 
@@ -200,11 +259,59 @@ void saveAlarmSettings() {
   EEPROM.commit();
 }
 
-void startAlarm() {
+int addAlarmItem(uint8_t h, uint8_t m, uint8_t en) {
+  if (h > 23 || m > 59) return -1;
+  // 같은 시각이 이미 있으면 덮어쓰고 ON/OFF만 갱신
+  for (uint8_t i = 0; i < MAX_ALARMS; i++) {
+    if (alarmConfig.items[i].active &&
+        alarmConfig.items[i].hour == h &&
+        alarmConfig.items[i].minute == m) {
+      alarmConfig.items[i].enabled = en ? 1 : 0;
+      lastAlarmMinuteKey = -1;
+      saveAlarmSettings();
+      return (int)i;
+    }
+  }
+  for (uint8_t i = 0; i < MAX_ALARMS; i++) {
+    if (!alarmConfig.items[i].active) {
+      alarmConfig.items[i] = {1, (uint8_t)(en ? 1 : 0), h, m};
+      lastAlarmMinuteKey = -1;
+      saveAlarmSettings();
+      return (int)i;
+    }
+  }
+  return -2; // 최대 개수 초과
+}
+
+bool toggleAlarmItem(int idx, uint8_t en) {
+  if (idx < 0 || idx >= MAX_ALARMS || !alarmConfig.items[idx].active) return false;
+  alarmConfig.items[idx].enabled = en ? 1 : 0;
+  lastAlarmMinuteKey = -1;
+  if (!hasAnyAlarmEnabled() && alarmRinging) stopAlarm();
+  saveAlarmSettings();
+  return true;
+}
+
+bool deleteAlarmItem(int idx) {
+  if (idx < 0 || idx >= MAX_ALARMS || !alarmConfig.items[idx].active) return false;
+  for (int i = idx; i < MAX_ALARMS - 1; i++) {
+    alarmConfig.items[i] = alarmConfig.items[i + 1];
+  }
+  alarmConfig.items[MAX_ALARMS - 1] = {0, 0, 0, 0};
+  lastAlarmMinuteKey = -1;
+  if (!hasAnyAlarmEnabled() && alarmRinging) stopAlarm();
+  saveAlarmSettings();
+  return true;
+}
+
+void startAlarm(uint8_t h, uint8_t m) {
   alarmRinging = true;
+  ringingAlarmHour = h;
+  ringingAlarmMinute = m;
   alarmStartMs = millis();
-  Serial.printf("[ALARM] 알람 울림 시작! (%02d:%02d)\n", alarmConfig.hour, alarmConfig.minute);
-  triggerBuzzer(2);
+  Serial.printf("[ALARM] 알람 울림 시작! (%02d:%02d, 모드=%u)\n",
+                h, m, alarmConfig.buzzerMode);
+  triggerBuzzer(getAlarmCycleBeeps());
 }
 
 void stopAlarm() {
@@ -217,15 +324,20 @@ void stopAlarm() {
 }
 
 void checkAlarm(const struct tm& ti) {
-  if (!alarmConfig.enabled || alarmRinging) return;
+  if (alarmRinging) return;
 
   int minuteKey = ti.tm_yday * 1440 + ti.tm_hour * 60 + ti.tm_min;
-  if (ti.tm_hour == alarmConfig.hour &&
-      ti.tm_min == alarmConfig.minute &&
-      ti.tm_sec <= 2 &&
-      minuteKey != lastAlarmMinuteKey) {
-    lastAlarmMinuteKey = minuteKey;
-    startAlarm();
+  if (ti.tm_sec > 2 || minuteKey == lastAlarmMinuteKey) return;
+
+  for (uint8_t i = 0; i < MAX_ALARMS; i++) {
+    if (alarmConfig.items[i].active &&
+        alarmConfig.items[i].enabled &&
+        ti.tm_hour == alarmConfig.items[i].hour &&
+        ti.tm_min == alarmConfig.items[i].minute) {
+      lastAlarmMinuteKey = minuteKey;
+      startAlarm(alarmConfig.items[i].hour, alarmConfig.items[i].minute);
+      return;
+    }
   }
 }
 
@@ -240,10 +352,10 @@ void updateAlarm() {
     return;
   }
 
-  // "삐-삐-" 2회 짧은 펄스 후 700ms 쉬고 다시 반복
+  // 설정된 부저 모드에 따라 짧은 펄스 후 700ms 쉬고 반복
   if (!buzzerIsOn && buzzerRemainingBeeps == 0) {
     if (nowMs - buzzerLastToggleMs >= ALARM_CYCLE_GAP_MS) {
-      triggerBuzzer(2);
+      triggerBuzzer(getAlarmCycleBeeps());
     }
   }
 }
@@ -343,7 +455,7 @@ void startTimerRinging() {
   timerRemainingMs = 0;
   timerRingStartMs = millis();
   Serial.println(F("[TIMER] 시간 종료! 15초 부저 알람 시작"));
-  triggerBuzzer(2);
+  triggerBuzzer(getAlarmCycleBeeps());
   updateDisplay();
 }
 
@@ -365,7 +477,7 @@ void updateTimer() {
     }
     if (!buzzerIsOn && buzzerRemainingBeeps == 0) {
       if (nowMs - buzzerLastToggleMs >= ALARM_CYCLE_GAP_MS) {
-        triggerBuzzer(2);
+        triggerBuzzer(getAlarmCycleBeeps());
       }
     }
   }
@@ -653,21 +765,45 @@ void handleApiStatus() {
     lapsBuf[pos++] = ']';
     lapsBuf[pos] = '\0';
   }
-  char json[896];
+  uint8_t primaryH = 7, primaryM = 0;
+  getPrimaryAlarmTime(primaryH, primaryM);
+
+  char alarmsBuf[256] = "[";
+  size_t aPos = 1;
+  bool firstAlarm = true;
+  for (uint8_t i = 0; i < MAX_ALARMS && aPos + 36 < sizeof(alarmsBuf); i++) {
+    if (!alarmConfig.items[i].active) continue;
+    int w = snprintf(alarmsBuf + aPos, sizeof(alarmsBuf) - aPos,
+                     "%s{\"h\":%u,\"m\":%u,\"en\":%s}",
+                     firstAlarm ? "" : ",",
+                     alarmConfig.items[i].hour,
+                     alarmConfig.items[i].minute,
+                     alarmConfig.items[i].enabled ? "true" : "false");
+    if (w > 0) { aPos += (size_t)w; firstAlarm = false; }
+  }
+  if (aPos + 2 <= sizeof(alarmsBuf)) {
+    alarmsBuf[aPos++] = ']';
+    alarmsBuf[aPos] = '\0';
+  }
+
+  static char json[1152];
   snprintf(json, sizeof(json),
            "{\"time\":\"%s\",\"date\":\"%s\",\"ntpSynced\":%s,"
            "\"temp\":%s,\"humi\":%s,"
            "\"alarmEnabled\":%s,\"alarmHour\":%u,\"alarmMinute\":%u,"
-           "\"alarmRinging\":%s,\"hourlyChime\":%s,\"ip\":\"%s\","
+           "\"alarms\":%s,"
+           "\"alarmRinging\":%s,\"hourlyChime\":%s,\"buzzerMode\":%u,\"ip\":\"%s\","
            "\"timerState\":\"%s\",\"timerRemainingSec\":%lu,"
            "\"swState\":\"%s\",\"swElapsedMs\":%lu,\"swLaps\":%s,"
            "\"lcdMsgActive\":%s}",
            timeBuf, dateBuf, ntpSynced ? "true" : "false",
            tempBuf, humiBuf,
-           alarmConfig.enabled ? "true" : "false",
-           alarmConfig.hour, alarmConfig.minute,
+           hasAnyAlarmEnabled() ? "true" : "false",
+           primaryH, primaryM,
+           alarmsBuf,
            alarmRinging ? "true" : "false",
            alarmConfig.hourlyChime ? "true" : "false",
+           alarmConfig.buzzerMode,
            ipStr.c_str(),
            getTimerStateStr(),
            timerRemSec,
@@ -681,39 +817,95 @@ void handleApiStatus() {
 
 void handleApiAlarm() {
   sendCorsHeaders();
-
-  if (server.hasArg("hour") && server.hasArg("minute")) {
-    int h = server.arg("hour").toInt();
-    int m = server.arg("minute").toInt();
-    if (h >= 0 && h <= 23 && m >= 0 && m <= 59) {
-      alarmConfig.hour = (uint8_t)h;
-      alarmConfig.minute = (uint8_t)m;
-    }
-  }
-  if (server.hasArg("enabled")) {
-    alarmConfig.enabled = (server.arg("enabled").toInt() != 0) ? 1 : 0;
-  }
   if (server.hasArg("chime")) {
     alarmConfig.hourlyChime = (server.arg("chime").toInt() != 0) ? 1 : 0;
   }
-
-  // 새 알람 시각으로 바꿨을 때 같은 분 재트리거 방지 해제
-  lastAlarmMinuteKey = -1;
-  if (!alarmConfig.enabled && alarmRinging) {
-    stopAlarm();
+  if (server.hasArg("buzzerMode")) {
+    int bm = server.arg("buzzerMode").toInt();
+    if (bm >= 0 && bm <= 3) alarmConfig.buzzerMode = (uint8_t)bm;
   }
+  if (server.hasArg("hour") && server.hasArg("minute")) {
+    int h = server.arg("hour").toInt();
+    int m = server.arg("minute").toInt();
+    int en = server.hasArg("enabled") ? (server.arg("enabled").toInt() != 0 ? 1 : 0) : 1;
+    int res = addAlarmItem((uint8_t)h, (uint8_t)m, (uint8_t)en);
+    if (res == -2) {
+      server.send(400, "application/json", "{\"ok\":false,\"error\":\"max alarms reached\"}");
+      return;
+    }
+  } else {
+    saveAlarmSettings();
+  }
+  if (!alarmRinging) triggerBuzzer(1);
+  server.send(200, "application/json", "{\"ok\":true}");
+}
 
+void handleApiAlarmAdd() {
+  sendCorsHeaders();
+  if (!server.hasArg("hour") || !server.hasArg("minute")) {
+    server.send(400, "application/json", "{\"ok\":false,\"error\":\"missing hour/minute\"}");
+    return;
+  }
+  int h = server.arg("hour").toInt();
+  int m = server.arg("minute").toInt();
+  int en = server.hasArg("enabled") ? (server.arg("enabled").toInt() != 0 ? 1 : 0) : 1;
+  int res = addAlarmItem((uint8_t)h, (uint8_t)m, (uint8_t)en);
+  if (res == -2) {
+    server.send(400, "application/json", "{\"ok\":false,\"error\":\"최대 6개까지 등록할 수 있습니다.\"}");
+    return;
+  }
+  if (res < 0) {
+    server.send(400, "application/json", "{\"ok\":false,\"error\":\"invalid time\"}");
+    return;
+  }
+  Serial.printf("[WEB] 알람 추가: %02d:%02d (%s)\n", h, m, en ? "ON" : "OFF");
+  if (!alarmRinging) triggerBuzzer(1);
+  server.send(200, "application/json", "{\"ok\":true}");
+}
+
+void handleApiAlarmToggle() {
+  sendCorsHeaders();
+  if (!server.hasArg("index") || !server.hasArg("enabled")) {
+    server.send(400, "application/json", "{\"ok\":false,\"error\":\"missing index/enabled\"}");
+    return;
+  }
+  int idx = server.arg("index").toInt();
+  uint8_t en = (server.arg("enabled").toInt() != 0) ? 1 : 0;
+  if (!toggleAlarmItem(idx, en)) {
+    server.send(400, "application/json", "{\"ok\":false,\"error\":\"invalid index\"}");
+    return;
+  }
+  Serial.printf("[WEB] 알람 #%d %s\n", idx + 1, en ? "ON" : "OFF");
+  server.send(200, "application/json", "{\"ok\":true}");
+}
+
+void handleApiAlarmDelete() {
+  sendCorsHeaders();
+  if (!server.hasArg("index")) {
+    server.send(400, "application/json", "{\"ok\":false,\"error\":\"missing index\"}");
+    return;
+  }
+  int idx = server.arg("index").toInt();
+  if (!deleteAlarmItem(idx)) {
+    server.send(400, "application/json", "{\"ok\":false,\"error\":\"invalid index\"}");
+    return;
+  }
+  Serial.printf("[WEB] 알람 #%d 삭제 완료\n", idx + 1);
+  server.send(200, "application/json", "{\"ok\":true}");
+}
+
+void handleApiAlarmSettings() {
+  sendCorsHeaders();
+  if (server.hasArg("chime")) {
+    alarmConfig.hourlyChime = (server.arg("chime").toInt() != 0) ? 1 : 0;
+  }
+  if (server.hasArg("buzzerMode")) {
+    int bm = server.arg("buzzerMode").toInt();
+    if (bm >= 0 && bm <= 3) alarmConfig.buzzerMode = (uint8_t)bm;
+  }
   saveAlarmSettings();
-  Serial.printf("[WEB] 알람 설정 저장: %02d:%02d (%s), 정각시보=%s\n",
-                alarmConfig.hour, alarmConfig.minute,
-                alarmConfig.enabled ? "ON" : "OFF",
-                alarmConfig.hourlyChime ? "ON" : "OFF");
-
-  // 저장 확인용 짧은 비프 1회
-  if (!alarmRinging) {
-    triggerBuzzer(1);
-  }
-
+  Serial.printf("[WEB] 공통 알람 설정 저장: 정각시보=%s, 부저모드=%u\n",
+                alarmConfig.hourlyChime ? "ON" : "OFF", alarmConfig.buzzerMode);
   server.send(200, "application/json", "{\"ok\":true}");
 }
 
@@ -725,8 +917,15 @@ void handleApiAlarmStop() {
 
 void handleApiBuzzerTest() {
   sendCorsHeaders();
-  Serial.println(F("[WEB] 부저 테스트 요청"));
-  triggerBuzzer(2);
+  if (server.hasArg("buzzerMode")) {
+    int bm = server.arg("buzzerMode").toInt();
+    if (bm >= 0 && bm <= 3) {
+      alarmConfig.buzzerMode = (uint8_t)bm;
+      saveAlarmSettings();
+    }
+  }
+  Serial.printf("[WEB] 부저 테스트 요청 (모드=%u)\n", alarmConfig.buzzerMode);
+  triggerBuzzer(getAlarmCycleBeeps());
   server.send(200, "application/json", "{\"ok\":true}");
 }
 
@@ -859,6 +1058,14 @@ void initWebServer() {
   server.on("/api/status", HTTP_GET, handleApiStatus);
   server.on("/api/alarm", HTTP_POST, handleApiAlarm);
   server.on("/api/alarm", HTTP_OPTIONS, handleOptions);
+  server.on("/api/alarm/add", HTTP_POST, handleApiAlarmAdd);
+  server.on("/api/alarm/add", HTTP_OPTIONS, handleOptions);
+  server.on("/api/alarm/toggle", HTTP_POST, handleApiAlarmToggle);
+  server.on("/api/alarm/toggle", HTTP_OPTIONS, handleOptions);
+  server.on("/api/alarm/delete", HTTP_POST, handleApiAlarmDelete);
+  server.on("/api/alarm/delete", HTTP_OPTIONS, handleOptions);
+  server.on("/api/alarm/settings", HTTP_POST, handleApiAlarmSettings);
+  server.on("/api/alarm/settings", HTTP_OPTIONS, handleOptions);
   server.on("/api/alarm/stop", HTTP_POST, handleApiAlarmStop);
   server.on("/api/alarm/stop", HTTP_OPTIONS, handleOptions);
   server.on("/api/buzzer/test", HTTP_POST, handleApiBuzzerTest);
@@ -1154,7 +1361,7 @@ void updateDisplay() {
     if (alarmRinging) {
       snprintf(line0, sizeof(line0), "ALARM!  %02d:%02d:%02d",
                ti.tm_hour, ti.tm_min, ti.tm_sec);
-    } else if (alarmConfig.enabled) {
+    } else if (hasAnyAlarmEnabled()) {
       snprintf(line0, sizeof(line0), "%02d/%02d*  %02d:%02d:%02d",
                ti.tm_mon + 1, ti.tm_mday, ti.tm_hour, ti.tm_min, ti.tm_sec);
     } else {

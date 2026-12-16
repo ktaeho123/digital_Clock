@@ -75,24 +75,21 @@ static void executeRemoteCommand(const String& cmd, const String& payloadObj) {
   Serial.printf("[SUPABASE] 원격 명령 수신: %s | payload=%s\n", cmd.c_str(), payloadObj.c_str());
 
   if (cmd == "set_alarm") {
-    long h = -1, m = -1, en = -1, ch = -1;
-    if (jsonExtractInt(payloadObj, "hour", h) && jsonExtractInt(payloadObj, "minute", m)) {
-      if (h >= 0 && h <= 23 && m >= 0 && m <= 59) {
-        alarmConfig.hour = (uint8_t)h;
-        alarmConfig.minute = (uint8_t)m;
-      }
-    }
-    if (jsonExtractInt(payloadObj, "enabled", en)) {
-      alarmConfig.enabled = (en != 0) ? 1 : 0;
-    }
+    long h = -1, m = -1, en = 1, ch = -1, bm = -1;
     if (jsonExtractInt(payloadObj, "chime", ch)) {
       alarmConfig.hourlyChime = (ch != 0) ? 1 : 0;
     }
-    lastAlarmMinuteKey = -1;
-    if (!alarmConfig.enabled && alarmRinging) {
-      stopAlarm();
+    if (jsonExtractInt(payloadObj, "buzzerMode", bm) && bm >= 0 && bm <= 3) {
+      alarmConfig.buzzerMode = (uint8_t)bm;
     }
-    saveAlarmSettings();
+    if (jsonExtractInt(payloadObj, "hour", h) && jsonExtractInt(payloadObj, "minute", m)) {
+      jsonExtractInt(payloadObj, "enabled", en);
+      if (h >= 0 && h <= 23 && m >= 0 && m <= 59) {
+        addAlarmItem((uint8_t)h, (uint8_t)m, (uint8_t)(en != 0 ? 1 : 0));
+      }
+    } else {
+      saveAlarmSettings();
+    }
     if (!alarmRinging) triggerBuzzer(1);
     updateDisplay();
   } else if (cmd == "stop_alarm") {
@@ -233,6 +230,9 @@ static void performSupabaseSync() {
     lapsBuf[pos] = '\0';
   }
 
+  uint8_t primaryH = 7, primaryM = 0;
+  getPrimaryAlarmTime(primaryH, primaryM);
+
   static char reqBody[960];
   snprintf(reqBody, sizeof(reqBody),
            "{\"p_device_id\":\"%s\",\"p_state\":{"
@@ -246,8 +246,8 @@ static void performSupabaseSync() {
            SUPABASE_DEVICE_ID,
            timeBuf, dateBuf, ntpSynced ? "true" : "false",
            tempBuf, humiBuf,
-           alarmConfig.enabled ? "true" : "false",
-           alarmConfig.hour, alarmConfig.minute,
+           hasAnyAlarmEnabled() ? "true" : "false",
+           primaryH, primaryM,
            alarmRinging ? "true" : "false",
            alarmConfig.hourlyChime ? "true" : "false",
            ipStr.c_str(), ssidStr.c_str(),
