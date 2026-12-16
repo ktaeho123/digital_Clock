@@ -1,5 +1,8 @@
 # ESP8266 디지털 시계 & 온습도계 (Digital Clock)
 
+> **🌐 웹 대시보드 (Vercel 고정 배포 주소)**: https://digitalclock-azure.vercel.app/  
+> *(어디서나 실시간 시각·온습도·그래프 확인 및 같은 Wi-Fi에서 원클릭 로컬 직통 제어 지원)*
+
 컴퓨터전자공학과 1학년 학습 과제용 프로젝트입니다.  
 **ESP8266 LoLin NodeMCU V3**, **1602 I2C LCD**, **DHT11 온습도 센서**를 사용하여 현재 시각(한국 표준시 KST, NTP 자동 동기화)과 온도/습도를 LCD 화면에 실시간으로 표시합니다.
 

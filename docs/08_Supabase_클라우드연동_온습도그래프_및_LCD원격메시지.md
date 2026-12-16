@@ -20,7 +20,7 @@
 
 - **보드 부하 최소화**: ESP8266은 상시 클라우드 연결을 유지하지 않고, **부팅 직후 1회 + 이후 30초마다**만 가볍게 Supabase에 현재 IP·Wi-Fi 이름·온습도·상태를 보고합니다.
 - **즉각 반응 유지**: 같은 Wi-Fi(집 또는 학교 `403CLASS`)에서는 웹 화면이 Supabase에서 받아온 최신 IP로 자동 직통 연결(**`초고속 직통 연결`**)되어, 알람·타이머·스톱워치·LCD 메시지가 **약 0.05초 내에 즉각 반응**합니다.
-- **외부망 / Vercel 배포 대비**: `api/config.js`와 `vercel.json`을 구성해 추후 Vercel에 배포할 때도 환경 변수(`VITE_SUPABASE_URL`, `VITE_SUPABASE_ANON_KEY`)로 안전하게 연동되며, HTTPS 페이지에서는 원클릭 **`⚡ 로컬 직통 제어 열기`** 버튼이 자동으로 표시됩니다.
+- **외부망 / Vercel 배포 완료**: `api/config.js`와 `vercel.json`을 구성해 Vercel에 배포(**https://digitalclock-azure.vercel.app/**)했으며, 환경 변수(`VITE_SUPABASE_URL`, `VITE_SUPABASE_ANON_KEY`)로 안전하게 연동됩니다. HTTPS 페이지에서는 보드의 최신 IP를 자동 감지해 원클릭 **`⚡ 로컬 직통 제어 열기`** 버튼을 제공합니다.
 
 ---
 
