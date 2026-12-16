@@ -86,10 +86,17 @@ unsigned long swLaps[MAX_SW_LAPS];
 uint8_t swLapCount = 0;
 unsigned long swLapBannerUntilMs = 0;
 
+// 원격 LCD 메시지 표시 상태 (영문/숫자/기호 16x2)
+bool lcdMsgActive = false;
+char lcdMsgLine0[17] = "";
+char lcdMsgLine1[17] = "";
+unsigned long lcdMsgUntilMs = 0; // 0이면 직접 끌 때까지 유지
+
 // 전방 선언
 void updateDisplay();
 void resetStopwatch();
 void resetTimer();
+void clearLcdMessage();
 
 // 온습도 상태 변수
 float currentTemp = NAN;
@@ -446,6 +453,65 @@ void resetStopwatch() {
   updateDisplay();
 }
 
+// ------------------------------------------------------------
+// 원격 1602 LCD 메시지 표시 제어
+// ------------------------------------------------------------
+void sanitizeLcdText(const String& src, char* dst, size_t maxLen) {
+  size_t outIdx = 0;
+  for (size_t i = 0; i < src.length() && outIdx + 1 < maxLen; i++) {
+    char c = src[i];
+    // 1602 LCD 내장 폰트 범위(출력 가능한 ASCII)만 허용
+    if (c >= 32 && c <= 126) {
+      dst[outIdx++] = c;
+    }
+  }
+  dst[outIdx] = '\0';
+}
+
+void showLcdMessage(const String& line0, const String& line1, unsigned long durationSec) {
+  sanitizeLcdText(line0, lcdMsgLine0, sizeof(lcdMsgLine0));
+  sanitizeLcdText(line1, lcdMsgLine1, sizeof(lcdMsgLine1));
+  if (lcdMsgLine0[0] == '\0' && lcdMsgLine1[0] == '\0') return;
+
+  lcdMsgActive = true;
+  lcdMsgUntilMs = (durationSec > 0) ? (millis() + durationSec * 1000UL) : 0;
+  Serial.printf("[LCD-MSG] 표시 시작 (%lus): \"%s\" / \"%s\"\n",
+                durationSec, lcdMsgLine0, lcdMsgLine1);
+  if (!alarmRinging && timerState != TIMER_RINGING) {
+    triggerBuzzer(1);
+  }
+  updateDisplay();
+}
+
+void clearLcdMessage() {
+  if (!lcdMsgActive) return;
+  lcdMsgActive = false;
+  lcdMsgUntilMs = 0;
+  lcdMsgLine0[0] = '\0';
+  lcdMsgLine1[0] = '\0';
+  Serial.println(F("[LCD-MSG] 메시지 종료 -> 시계 화면 복귀"));
+  updateDisplay();
+}
+
+void updateLcdMessage() {
+  if (!lcdMsgActive || lcdMsgUntilMs == 0) return;
+  if ((long)(millis() - lcdMsgUntilMs) >= 0) {
+    clearLcdMessage();
+  }
+}
+
+// FLASH 버튼 하드웨어 인터럽트: HTTPS 통신 중 짧게 눌러도 절대 놓치지 않음
+volatile bool flashIrqPressed = false;
+volatile unsigned long flashIrqLastMs = 0;
+
+void IRAM_ATTR onFlashButtonFall() {
+  unsigned long now = millis();
+  if (now - flashIrqLastMs > 180) {
+    flashIrqPressed = true;
+    flashIrqLastMs = now;
+  }
+}
+
 void checkFlashButton() {
   static bool btnPressed = false;
   static unsigned long btnPressStartMs = 0;
@@ -453,6 +519,37 @@ void checkFlashButton() {
 
   bool isLow = (digitalRead(FLASH_BUTTON_PIN) == LOW);
   unsigned long nowMs = millis();
+
+  // HTTPS 통신 도중 짧게 눌렀다 뗀 경우 인터럽트 플래그로 즉시 복구 처리
+  if (flashIrqPressed && !isLow && !btnPressed) {
+    flashIrqPressed = false;
+    if (alarmRinging) {
+      Serial.println(F("[BUTTON-IRQ] FLASH 버튼으로 알람을 껐습니다."));
+      stopAlarm();
+    } else if (timerState == TIMER_RINGING) {
+      Serial.println(F("[BUTTON-IRQ] FLASH 버튼으로 타이머 알람을 껐습니다."));
+      resetTimer();
+    } else if (lcdMsgActive) {
+      Serial.println(F("[BUTTON-IRQ] FLASH 버튼으로 LCD 메시지를 껐습니다."));
+      clearLcdMessage();
+    } else if (swState != SW_IDLE) {
+      Serial.println(F("[BUTTON-IRQ] FLASH 버튼으로 스톱워치 시작/정지"));
+      toggleStopwatch();
+    } else if (timerState == TIMER_READY) {
+      Serial.println(F("[BUTTON-IRQ] FLASH 버튼으로 타이머를 시작했습니다."));
+      resumeTimer();
+    } else if (timerState == TIMER_RUNNING) {
+      Serial.println(F("[BUTTON-IRQ] FLASH 버튼으로 타이머를 정지했습니다."));
+      pauseTimer();
+    } else if (timerState == TIMER_PAUSED) {
+      Serial.println(F("[BUTTON-IRQ] FLASH 버튼으로 타이머를 재개했습니다."));
+      resumeTimer();
+    }
+    return;
+  }
+  if (isLow) {
+    flashIrqPressed = false;
+  }
 
   if (isLow) {
     if (!btnPressed) {
@@ -484,6 +581,9 @@ void checkFlashButton() {
       } else if (timerState == TIMER_RINGING) {
         Serial.println(F("[BUTTON] FLASH 버튼으로 타이머 알람을 껐습니다."));
         resetTimer();
+      } else if (lcdMsgActive) {
+        Serial.println(F("[BUTTON] FLASH 버튼으로 LCD 메시지를 껐습니다."));
+        clearLcdMessage();
       } else if (swState != SW_IDLE) {
         Serial.println(F("[BUTTON] FLASH 버튼으로 스톱워치 시작/정지"));
         toggleStopwatch();
@@ -553,14 +653,15 @@ void handleApiStatus() {
     lapsBuf[pos++] = ']';
     lapsBuf[pos] = '\0';
   }
-  char json[768];
+  char json[896];
   snprintf(json, sizeof(json),
            "{\"time\":\"%s\",\"date\":\"%s\",\"ntpSynced\":%s,"
            "\"temp\":%s,\"humi\":%s,"
            "\"alarmEnabled\":%s,\"alarmHour\":%u,\"alarmMinute\":%u,"
            "\"alarmRinging\":%s,\"hourlyChime\":%s,\"ip\":\"%s\","
            "\"timerState\":\"%s\",\"timerRemainingSec\":%lu,"
-           "\"swState\":\"%s\",\"swElapsedMs\":%lu,\"swLaps\":%s}",
+           "\"swState\":\"%s\",\"swElapsedMs\":%lu,\"swLaps\":%s,"
+           "\"lcdMsgActive\":%s}",
            timeBuf, dateBuf, ntpSynced ? "true" : "false",
            tempBuf, humiBuf,
            alarmConfig.enabled ? "true" : "false",
@@ -572,7 +673,8 @@ void handleApiStatus() {
            timerRemSec,
            getStopwatchStateStr(),
            swMs,
-           lapsBuf);
+           lapsBuf,
+           lcdMsgActive ? "true" : "false");
 
   server.send(200, "application/json", json);
 }
@@ -720,6 +822,31 @@ void handleApiStopwatchReset() {
   server.send(200, "application/json", "{\"ok\":true}");
 }
 
+void handleApiLcdMessage() {
+  sendCorsHeaders();
+  String l0 = server.hasArg("line1") ? server.arg("line1") : "";
+  String l1 = server.hasArg("line2") ? server.arg("line2") : "";
+  long dur = server.hasArg("duration") ? server.arg("duration").toInt() : 15;
+  if (dur < 0) dur = 0;
+  if (dur > 3600) dur = 3600;
+
+  char test0[17], test1[17];
+  sanitizeLcdText(l0, test0, sizeof(test0));
+  sanitizeLcdText(l1, test1, sizeof(test1));
+  if (test0[0] == '\0' && test1[0] == '\0') {
+    server.send(400, "application/json", "{\"ok\":false,\"error\":\"empty or non-ascii message\"}");
+    return;
+  }
+  showLcdMessage(l0, l1, (unsigned long)dur);
+  server.send(200, "application/json", "{\"ok\":true}");
+}
+
+void handleApiLcdClear() {
+  sendCorsHeaders();
+  clearLcdMessage();
+  server.send(200, "application/json", "{\"ok\":true}");
+}
+
 void initWebServer() {
   if (WiFi.status() != WL_CONNECTED) return;
 
@@ -752,6 +879,10 @@ void initWebServer() {
   server.on("/api/stopwatch/lap", HTTP_OPTIONS, handleOptions);
   server.on("/api/stopwatch/reset", HTTP_POST, handleApiStopwatchReset);
   server.on("/api/stopwatch/reset", HTTP_OPTIONS, handleOptions);
+  server.on("/api/lcd/message", HTTP_POST, handleApiLcdMessage);
+  server.on("/api/lcd/message", HTTP_OPTIONS, handleOptions);
+  server.on("/api/lcd/clear", HTTP_POST, handleApiLcdClear);
+  server.on("/api/lcd/clear", HTTP_OPTIONS, handleOptions);
 
   server.begin();
   webServerStarted = true;
@@ -965,6 +1096,13 @@ void updateDisplay() {
     checkHourlyChime(ti);
   }
 
+  // 원격 LCD 메시지가 활성화된 경우 (알람/타이머 울림보다 낮은 우선순위)
+  if (lcdMsgActive && !alarmRinging && timerState != TIMER_RINGING) {
+    lcdPrintLine(0, lcdMsgLine0);
+    lcdPrintLine(1, lcdMsgLine1);
+    return;
+  }
+
   // 스톱워치 활성 시 LCD를 스톱워치 화면으로 전환 (1줄: 00:00:00.00, 2줄: 상태)
   if (swState != SW_IDLE) {
     unsigned long msTotal = getStopwatchElapsedMs();
@@ -1082,6 +1220,8 @@ void handleSerialCommands() {
   }
 }
 
+#include "supabase_sync.h"
+
 // ------------------------------------------------------------
 // Arduino setup / loop
 // ------------------------------------------------------------
@@ -1092,8 +1232,11 @@ void setup() {
   Serial.println(F("========================================"));
   Serial.println(F(" ESP8266 Digital Clock & DHT11 Monitor"));
   Serial.println(F("========================================"));
+  Serial.printf("[SYS] Reset: %s | FreeHeap: %u\n",
+                ESP.getResetReason().c_str(), ESP.getFreeHeap());
 
   pinMode(FLASH_BUTTON_PIN, INPUT_PULLUP);
+  attachInterrupt(digitalPinToInterrupt(FLASH_BUTTON_PIN), onFlashButtonFall, FALLING);
   initBuzzer();
   loadAlarmSettings();
   dht.begin();
@@ -1121,6 +1264,9 @@ void setup() {
   }
 
   initWifi();
+  WiFi.setOutputPower(17.5f); // USB 전원 강하(브라운아웃 리셋) 방지
+  WiFi.setSleepMode(WIFI_NONE_SLEEP);
+  WiFi.setAutoReconnect(true);
   initNtpTime();
   initWebServer();
 
@@ -1136,11 +1282,13 @@ void loop() {
     server.handleClient();
     MDNS.update();
   }
+  updateSupabaseSync();
   handleSerialCommands();
   checkFlashButton();
   updateBuzzer();
   updateAlarm();
   updateTimer();
+  updateLcdMessage();
 
   // 2초마다 DHT11 온습도 읽기
   if (nowMs - lastDhtReadMs >= DHT_READ_INTERVAL_MS) {
@@ -1172,11 +1320,11 @@ void loop() {
                ti.tm_year + 1900, ti.tm_mon + 1, ti.tm_mday,
                ti.tm_hour, ti.tm_min, ti.tm_sec);
     }
-    Serial.printf("[STATUS] Time: %s | Temp: %.1f C | Humi: %.0f %% | WiFi: %s | LCD: 0x%02X\n",
+    Serial.printf("[STATUS] Time: %s | Temp: %.1f C | Humi: %.0f %% | WiFi: %s | Heap: %u\n",
                   timeStr,
                   dhtHasValidReading ? currentTemp : -99.9f,
                   dhtHasValidReading ? currentHumi : -1.0f,
                   WiFi.status() == WL_CONNECTED ? WiFi.SSID().c_str() : "Offline",
-                  detectedLcdAddr);
+                  ESP.getFreeHeap());
   }
 }

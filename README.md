@@ -77,11 +77,11 @@ ESP8266은 별도의 RTC 칩 없이 **2.4GHz Wi-Fi**로 인터넷 시간 서버(
 PowerShell에서 아래 명령으로 수정한 코드를 바로 컴파일하고 `COM5`에 업로드할 수 있습니다. (PC 환경에 따라 포트 번호가 다를 수 있으며, 현재 PC에서는 `COM5`로 인식됩니다.)
 
 ```powershell
-# 컴파일
-& "C:\Program Files\Arduino CLI\arduino-cli.exe" compile --fqbn esp8266:esp8266:nodemcuv2 "C:\Users\USER\source\digital_Clock"
+# 컴파일 (BearSSL HTTPS 안정화를 위해 CPU 160MHz 사용)
+& "C:\Program Files\Arduino CLI\arduino-cli.exe" compile --fqbn esp8266:esp8266:nodemcuv2:xtal=160 "C:\Users\USER\source\digital_Clock"
 
 # COM5에 업로드
-& "C:\Program Files\Arduino CLI\arduino-cli.exe" upload -p COM5 --fqbn esp8266:esp8266:nodemcuv2 "C:\Users\USER\source\digital_Clock"
+& "C:\Program Files\Arduino CLI\arduino-cli.exe" upload -p COM5 --fqbn esp8266:esp8266:nodemcuv2:xtal=160 "C:\Users\USER\source\digital_Clock"
 
 # 시리얼 모니터 확인 (115200 bps)
 & "C:\Program Files\Arduino CLI\arduino-cli.exe" monitor -p COM5 -c baudrate=115200
@@ -117,3 +117,5 @@ PowerShell에서 아래 명령으로 수정한 코드를 바로 컴파일하고 
 - [5장. 향후 개발 계획](docs/05_향후_개발계획.md)
 - [6장. 웹 브라우저 기반 알람 기능 구현](docs/06_웹_알람_기능_구현.md)
 - [7장. 타이머 · 스톱워치 기능 구현 및 웹 UI 개편](docs/07_타이머_스톱워치_및_웹UI_개편.md)
+- [8장. Supabase 클라우드 연동 · 온습도 그래프 및 LCD 원격 메시지 구현](docs/08_Supabase_클라우드연동_온습도그래프_및_LCD원격메시지.md)
+- [9장. Antigravity 에이전트 작업 규칙 (`GEMINI.md`)](docs/09_에이전트_작업규칙_GEMINI_md.md)
