@@ -950,6 +950,8 @@ ESP8266 READY   </div>
     let apiBase = "";
     let discoveredLocalBase = ""; // Supabase에서 자동 발견한 최신 보드 IP (같은 Wi-Fi일 때 0.05초 직통 가속)
     let localDirectOk = false;
+    let localDirectFailCount = 0;
+    let lastLocalProbeMs = 0;
     let initializedForm = false;
     let currentTimerState = "idle";
     let currentAlarmRinging = false;
@@ -1332,14 +1334,22 @@ ESP8266 READY   </div>
         // 같은 Wi-Fi 로컬 직통이 활성화된 경우 0.05초 직통 조회 우선 시도
         if (mode === "supabase" && !isHttpsPage && discoveredLocalBase && localDirectOk) {
           try {
-            const res = await fetchWithTimeout(discoveredLocalBase + "/api/status", {}, 550);
+            // 30초마다 보드가 Supabase에 보고하는 ~1초 구간을 여유 있게 넘기도록 2.2초 타임아웃 적용
+            const res = await fetchWithTimeout(discoveredLocalBase + "/api/status", {}, 2200);
             if (res.ok) {
               data = await res.json();
               data.online = true;
               usedDirect = true;
+              localDirectFailCount = 0;
             }
           } catch (e) {
-            localDirectOk = false;
+            localDirectFailCount++;
+            // 일시적인 1~2회 지연으로 클라우드로 튀지 않도록 3회 연속 실패 시에만 전환
+            if (localDirectFailCount >= 3) {
+              localDirectOk = false;
+            } else {
+              return;
+            }
           }
         }
 
@@ -1360,11 +1370,13 @@ ESP8266 READY   </div>
                 directBtn.textContent = `⚡ 로컬 직통 제어 열기 (${data.ip})`;
                 directWrap.style.display = "block";
               }
-              if (!isHttpsPage && discoveredLocalBase !== candidate) {
+              const nowMs = Date.now();
+              if (!isHttpsPage && (discoveredLocalBase !== candidate || (!localDirectOk && nowMs - lastLocalProbeMs > 8000))) {
                 discoveredLocalBase = candidate;
-                // 새 IP 발견 시 1회 직통 가능 여부 확인 (같은 Wi-Fi면 이후 0.05초 초고속 직통 활성화)
-                fetchWithTimeout(candidate + "/api/status", {}, 550)
-                  .then((r) => { if (r.ok) localDirectOk = true; })
+                lastLocalProbeMs = nowMs;
+                // 새 IP 발견 또는 클라우드 상태일 때 직통 복귀 자동 확인
+                fetchWithTimeout(candidate + "/api/status", {}, 1500)
+                  .then((r) => { if (r.ok) { localDirectOk = true; localDirectFailCount = 0; } })
                   .catch(() => { localDirectOk = false; });
               }
             }
