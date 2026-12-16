@@ -77,7 +77,31 @@
 
 ---
 
-## 6. 트러블슈팅 및 안정화 기록
+## 6. GitHub 연동 및 Vercel 웹 배포
+
+로컬 PC의 `index.html` 파일 없이도 교수님 PC·스마트폰·학교 실습실 어디서나 접속할 수 있도록 GitHub 저장소와 Vercel을 연동해 웹 대시보드를 배포했습니다.
+
+### 6.1 배포 구성 및 파일 역할
+- **배포 주소**: https://digitalclock-azure.vercel.app/
+- **GitHub 저장소**: https://github.com/ktaeho123/digital_Clock (`main` 브랜치 푸시 시 Vercel 자동 재배포)
+- **`api/config.js` (Vercel Serverless Function)**:
+  - 별도 프론트엔드 빌드 도구(Node.js/Vite) 설치 없이 정적 `index.html`을 그대로 배포하면서도, Vercel 서버 환경 변수(`VITE_SUPABASE_URL`, `VITE_SUPABASE_ANON_KEY`)를 안전하게 읽어 브라우저에 전달하는 경량 API 엔드포인트(`/api/config`)를 구성했습니다.
+- **`vercel.json`**: 깔끔한 URL 라우팅(`cleanUrls: true`) 설정을 적용했습니다.
+- **바로가기 파일**: 프로젝트 폴더에 `디지털시계_웹열기.url`을 생성해 Windows 탐색기에서도 바로 배포 주소로 접속할 수 있게 했습니다.
+
+### 6.2 환경 변수 및 보안 처리
+- 로컬 전용 키 파일(`secrets.h`, `supabase_config.js`)은 `.gitignore`로 GitHub 업로드를 원천 차단했습니다.
+- Vercel 프로젝트 설정(`Settings → Environment Variables`)에 아래 두 변수를 등록해 코드와 키를 완전히 분리했습니다.
+  - `VITE_SUPABASE_URL` : Supabase 프로젝트 URL (`https://...supabase.co`)
+  - `VITE_SUPABASE_ANON_KEY` : RLS로 보호되는 `Publishable key` (`sb_publishable_...`) *(관리자 권한의 `Secret key`는 일절 사용하지 않음)*
+
+### 6.3 배포 주소 동작 방식 (외부망 vs 같은 Wi-Fi)
+- **외부망(LTE/5G, 다른 Wi-Fi)**: Supabase DB를 통해 현재 시각, 온습도, 실내 쾌적도, 온습도 변화 그래프 및 최고/최저 통계를 실시간으로 조회합니다.
+- **같은 Wi-Fi(집 / 학교 `403CLASS`)**: HTTPS 페이지의 Mixed Content 보안을 우회해 0.05초 즉각 반응을 사용할 수 있도록, Supabase에서 받은 최신 보드 IP가 자동 연결된 **`⚡ 로컬 직통 제어 열기 (현재 IP)`** 원클릭 버튼을 표시합니다. 클릭 시 보드 내장 웹 UI(`http://<최신IP>`)가 새 탭으로 열려 알람·타이머·스톱워치·LCD 원격 메시지를 즉시 제어할 수 있습니다.
+
+---
+
+## 7. 트러블슈팅 및 안정화 기록
 
 | 문제 현상 | 원인 분석 | 해결 방법 |
 |---|---|---|
