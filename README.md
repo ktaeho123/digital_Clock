@@ -1,6 +1,7 @@
 # ESP8266 디지털 시계 & 온습도계 (Digital Clock)
 
 > **🌐 웹 대시보드 (Vercel 고정 배포 주소)**: https://digitalclock-azure.vercel.app/  
+> **📘 사용설명서 (User Manual)**: [USER_MANUAL.md](USER_MANUAL.md)  
 > *(어디서나 실시간 시각·온습도·그래프 확인 및 같은 Wi-Fi에서 원클릭 로컬 직통 제어 지원)*
 
 컴퓨터전자공학과 1학년 학습 과제용 프로젝트입니다.  
