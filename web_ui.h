@@ -1618,11 +1618,15 @@ ESP8266 READY   </div>
       if (currentAlarmRinging) await stopAlarm();
     }
 
+    let lastAlarmsJson = "";
     function renderAlarmList(alarms) {
       const box = document.getElementById("alarmList");
       const badge = document.getElementById("alarmCountBadge");
       if (badge) badge.textContent = `${alarms.length} / 6`;
       if (!box) return;
+      const serialized = JSON.stringify(alarms || []);
+      if (serialized === lastAlarmsJson) return; // 목록 변화 없으면 DOM 유지 (버튼 클릭 끊김 방지)
+      lastAlarmsJson = serialized;
       if (!alarms || alarms.length === 0) {
         box.innerHTML = `<div class="alarm-empty">등록된 알람이 없습니다.<br/>위에서 시간을 고르고 <strong>+ 알람 추가</strong>를 눌러보세요!</div>`;
         return;
@@ -1658,7 +1662,7 @@ ESP8266 READY   </div>
           method: "POST",
           headers: { "Content-Type": "application/x-www-form-urlencoded" },
           body: `hour=${h}&minute=${m}&enabled=1`
-        }, 1200);
+        }, 4000);
         if (!res.ok) {
           const err = await res.json().catch(() => ({}));
           showToast(err.error || "알람 추가 실패 (최대 6개)", true);
@@ -1678,29 +1682,38 @@ ESP8266 READY   </div>
           method: "POST",
           headers: { "Content-Type": "application/x-www-form-urlencoded" },
           body: `index=${idx}&enabled=${enabled ? 1 : 0}`
-        }, 1200);
+        }, 4000);
         if (!res.ok) throw new Error("HTTP " + res.status);
         showToast(enabled ? "알람을 켰습니다." : "알람을 껐습니다.");
         setTimeout(fetchStatus, 150);
       } catch (e) {
         showToast("알람 ON/OFF 변경 실패", true);
+        lastAlarmsJson = "";
         fetchStatus();
       }
     }
 
+    let deletingAlarm = false;
     async function deleteAlarmItem(idx) {
+      if (deletingAlarm) return;
+      deletingAlarm = true;
       const targetBase = getLocalApiTarget();
       try {
         const res = await fetchWithTimeout((targetBase || "") + "/api/alarm/delete", {
           method: "POST",
           headers: { "Content-Type": "application/x-www-form-urlencoded" },
           body: `index=${idx}`
-        }, 1200);
+        }, 4000);
         if (!res.ok) throw new Error("HTTP " + res.status);
         showToast("알람을 삭제했습니다.");
+        lastAlarmsJson = "";
         setTimeout(fetchStatus, 150);
       } catch (e) {
-        showToast("알람 삭제 실패", true);
+        showToast("알람 삭제 실패: 잠시 후 다시 눌러주세요.", true);
+        lastAlarmsJson = "";
+        setTimeout(fetchStatus, 300);
+      } finally {
+        deletingAlarm = false;
       }
     }
 
@@ -1713,7 +1726,7 @@ ESP8266 READY   </div>
           method: "POST",
           headers: { "Content-Type": "application/x-www-form-urlencoded" },
           body: `chime=${chime}&buzzerMode=${buzzerMode}`
-        }, 1200);
+        }, 4000);
         if (!res.ok) throw new Error("HTTP " + res.status);
         showToast("소리 설정이 저장되었습니다.");
       } catch (e) {
