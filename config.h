@@ -47,8 +47,8 @@
 //     스마트폰/노트북에서 "DigitalClock_Setup" Wi-Fi로 접속해 설정할 수 있습니다.
 //   - 집/실습실의 2.4GHz Wi-Fi 이름과 비밀번호를 직접 입력해서 사용해도 됩니다.
 //   ※ 주의: ESP8266은 2.4GHz Wi-Fi만 지원합니다 (5GHz 불가).
-#define WIFI_SSID     ""
-#define WIFI_PASSWORD ""
+#define WIFI_SSID     "403CLASS"
+#define WIFI_PASSWORD "403CLASS"
 
 // WiFiManager 설정 포털(AP 모드) 이름 (16자 LCD에 안 잘리도록 15자 이내) 및 대기 시간(초)
 #define AP_PORTAL_NAME    "DigitalClock_AP"

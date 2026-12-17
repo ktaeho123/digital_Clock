@@ -1,4 +1,4 @@
-﻿#pragma once
+#pragma once
 #include <pgmspace.h>
 
 const char WEB_UI_HTML[] PROGMEM = R"rawliteral(
@@ -579,6 +579,57 @@ const char WEB_UI_HTML[] PROGMEM = R"rawliteral(
       background: var(--card-border);
       margin: 14px 0;
     }
+    .help-section {
+      background: rgba(15, 23, 42, 0.58);
+      border: 1px solid var(--card-border);
+      border-radius: 14px;
+      padding: 14px 16px;
+      margin-bottom: 12px;
+    }
+    .help-section:last-child { margin-bottom: 0; }
+    .help-heading {
+      font-size: 0.98rem;
+      font-weight: 700;
+      color: var(--accent);
+      margin-bottom: 8px;
+    }
+    .help-list {
+      list-style: none;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      font-size: 0.88rem;
+      color: #e2e8f0;
+      line-height: 1.55;
+    }
+    .help-list li {
+      padding-left: 14px;
+      position: relative;
+    }
+    .help-list li::before {
+      content: "•";
+      position: absolute;
+      left: 0;
+      color: var(--accent);
+      font-weight: 700;
+    }
+    .help-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 0.84rem;
+      margin-top: 4px;
+    }
+    .help-table th, .help-table td {
+      border-bottom: 1px solid rgba(51, 65, 85, 0.65);
+      padding: 7px 6px;
+      text-align: left;
+      line-height: 1.45;
+    }
+    .help-table th {
+      color: var(--muted);
+      font-weight: 700;
+    }
+    .help-table tr:last-child td { border-bottom: none; }
   </style>
 </head>
 <body>
@@ -654,6 +705,11 @@ const char WEB_UI_HTML[] PROGMEM = R"rawliteral(
           <span class="nav-icon" style="font-size:1.4rem;">💬</span>
           <span>LCD 원격 메시지 띄우기</span>
           <span id="navLcdSub" class="nav-sub" style="margin-left:auto;">프리셋 · 직접 입력</span>
+        </button>
+        <button class="nav-btn wide" onclick="switchView('help')">
+          <span class="nav-icon" style="font-size:1.4rem;">❓</span>
+          <span>사용 설명 도움말</span>
+          <span class="nav-sub" style="margin-left:auto;">기능 안내 · 버튼 조작법</span>
         </button>
       </div>
     </div>
@@ -937,6 +993,60 @@ ESP8266 READY   </div>
       <div class="footer-note">
         1602 LCD는 영문·숫자·기본 기호만 표시됩니다.<br />
         보드의 FLASH 버튼을 짧게 누르면 언제든 시계 화면으로 돌아옵니다.
+      </div>
+    </div>
+
+    <!-- [화면 7] 사용 설명 도움말 -->
+    <div id="view-help" class="view">
+      <div class="sub-bar">
+        <button class="back-btn" onclick="switchView('home')">← 시계로 돌아가기</button>
+        <span id="miniClockHelp" class="mini-clock">--:--:--</span>
+      </div>
+
+      <div class="card">
+        <div class="header" style="margin-bottom:14px;">
+          <span class="section-title" style="margin-bottom:0;">❓ 사용 설명 도움말</span>
+          <span class="badge">가이드</span>
+        </div>
+
+        <div class="help-section">
+          <div class="help-heading">1. 초기 Wi-Fi 연결 및 접속 방법</div>
+          <ul class="help-list">
+            <li>보드는 기본적으로 <strong>2.4GHz Wi-Fi (403CLASS)</strong>에 자동 연결되며, 실패 시 <strong>DigitalClock_AP</strong> 설정 모드로 전환됩니다.</li>
+            <li>외부망(LTE/5G 등)에서는 클라우드(Supabase)를 통해 실시간 상태와 온습도 그래프를 조회할 수 있습니다.</li>
+            <li>보드와 같은 Wi-Fi에 연결된 경우 홈 화면의 <strong>⚡ 로컬 직통 제어 열기</strong> 버튼으로 지연 없이(약 0.05초) 즉시 제어할 수 있습니다.</li>
+          </ul>
+        </div>
+
+        <div class="help-section">
+          <div class="help-heading">2. 주요 기능 사용법</div>
+          <ul class="help-list">
+            <li><strong>⏰ 알람 설정</strong>: 최대 6개 알람을 추가·켜기/끄기·삭제할 수 있으며 보드 EEPROM에 영구 저장됩니다. 정각 시보와 부저 소리 모드(무음~강하게)도 조절 가능합니다.</li>
+            <li><strong>⏱️ 타이머</strong>: 시/분/초 입력 후 <strong>시간 설정</strong>(FLASH 대기) 또는 <strong>바로 시작</strong>을 누르면 LCD가 타이머 화면으로 전환되고, 종료 시 15초간 부저가 울립니다.</li>
+            <li><strong>⏲️ 스톱워치</strong>: 0.01초 단위(<code>00:00:00.00</code>)로 측정되며, 작동 중 정지하거나 <strong>🏁 랩타임 기록</strong>을 누르면 구간·누적 기록이 최대 20개까지 저장됩니다.</li>
+            <li><strong>📈 온습도 기록</strong>: 1분 간격으로 누적된 온습도 변화를 최근 1시간·6시간·24시간 그래프와 통계(최고/최저/평균/쾌적도)로 확인할 수 있습니다.</li>
+            <li><strong>💬 LCD 원격 메시지</strong>: 프리셋 또는 영문·숫자 직접 입력(16자×2줄)으로 1602 LCD 화면에 원하는 문구를 원격으로 띄울 수 있습니다.</li>
+          </ul>
+        </div>
+
+        <div class="help-section">
+          <div class="help-heading">3. 보드 내장 FLASH 버튼 조작법</div>
+          <table class="help-table">
+            <thead>
+              <tr><th>현재 상태</th><th>짧게 누르기</th><th>2초 길게 누르기</th></tr>
+            </thead>
+            <tbody>
+              <tr><td>알람 / 타이머 울림</td><td>부저 즉시 정지</td><td>초기화 및 시계 복귀</td></tr>
+              <tr><td>타이머 대기·작동·정지</td><td>시작 → 정지 → 재개</td><td>타이머 초기화 (Wi-Fi 유지)</td></tr>
+              <tr><td>스톱워치 대기·작동·정지</td><td>시작 → 정지(랩 기록) → 재개</td><td>스톱워치·랩 초기화 (Wi-Fi 유지)</td></tr>
+              <tr><td>LCD 원격 메시지 표시</td><td>시계 화면으로 복귀</td><td>시계 화면으로 복귀</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="footer-note">
+        ESP8266 LoLin NodeMCU V3 · 1602 I2C LCD · DHT11 · SM-1205C 부저
       </div>
     </div>
   </div>
@@ -1316,6 +1426,8 @@ ESP8266 READY   </div>
         if (mHist) mHist.textContent = timeText;
         const mLcd = document.getElementById("miniClockLcd");
         if (mLcd) mLcd.textContent = timeText;
+        const mHelp = document.getElementById("miniClockHelp");
+        if (mHelp) mHelp.textContent = timeText;
       }
 
       if (currentTimerState === "running") {
