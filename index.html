@@ -1046,10 +1046,13 @@ ESP8266 READY   </div>
           deviceId: window.SUPABASE_CONFIG.deviceId || "main",
         };
         mode = "supabase";
-      } else if (!isLocalFile) {
-        // 2) Vercel 배포 환경: /api/config 에서 환경 변수 로드
+      } else {
+        // 2) Vercel 배포 환경(/api/config) 또는 로컬 HTML(file://)에서 Vercel 원격 설정 자동 로드
+        const configUrl = isLocalFile
+          ? "https://digitalclock-azure.vercel.app/api/config"
+          : "/api/config";
         try {
-          const res = await fetch("/api/config", { cache: "no-store" });
+          const res = await fetchWithTimeout(configUrl, {}, 4000);
           if (res.ok) {
             const cfg = await res.json();
             if (cfg.url && cfg.anonKey) {
@@ -1062,7 +1065,7 @@ ESP8266 READY   </div>
             }
           }
         } catch (e) {
-          // ESP8266 내장 웹서버 직접 접속 환경이면 로컬 모드로 자동 유지
+          // 오프라인이거나 ESP8266 내장 웹서버 직접 접속 환경이면 로컬 모드로 자동 유지
         }
       }
 
